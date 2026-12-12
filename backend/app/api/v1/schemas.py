@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime, time
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
@@ -106,3 +106,70 @@ class MeRead(BaseModel):
     user_id: UUID
     platform_roles: list[str]
     tenant_memberships: list[TenantMembershipRead]
+
+
+class ProfessionalCreate(StrictModel):
+    display_name: str = Field(min_length=1, max_length=160)
+    user_id: UUID | None = None
+    is_active: bool = True
+
+
+class BusinessHoursDay(StrictModel):
+    weekday: int = Field(ge=0, le=6)
+    opens_at: time | None = None
+    closes_at: time | None = None
+    is_closed: bool = False
+
+    @model_validator(mode="after")
+    def validate_hours(self) -> "BusinessHoursDay":
+        if self.is_closed and (self.opens_at is not None or self.closes_at is not None):
+            raise ValueError("Closed days must not have opening times")
+        if not self.is_closed and (
+            self.opens_at is None or self.closes_at is None or self.closes_at <= self.opens_at
+        ):
+            raise ValueError("Open days require a valid time range")
+        return self
+
+
+class BusinessHoursReplace(StrictModel):
+    days: list[BusinessHoursDay] = Field(min_length=7, max_length=7)
+
+    @model_validator(mode="after")
+    def validate_unique_weekdays(self) -> "BusinessHoursReplace":
+        if {day.weekday for day in self.days} != set(range(7)):
+            raise ValueError("Provide exactly one record for each weekday")
+        return self
+
+
+class AvailabilityRead(BaseModel):
+    professional_id: UUID | None
+    starts_at: datetime
+    ends_at: datetime
+
+
+class PickupDeliveryCreate(StrictModel):
+    address_line: str = Field(min_length=5, max_length=500)
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class AppointmentOperationalCreate(AppointmentCreate):
+    pickup: PickupDeliveryCreate | None = None
+
+
+class AppointmentStatusUpdate(StrictModel):
+    status: str
+
+
+class PickupUpdate(StrictModel):
+    status: str | None = None
+    driver_user_id: UUID | None = None
+
+
+class KnowledgeEntryCreate(StrictModel):
+    category: str = Field(min_length=1, max_length=80)
+    question_or_topic: str = Field(min_length=1, max_length=500)
+    answer_or_rule: str = Field(min_length=1, max_length=8000)
+
+
+class KnowledgeApproval(StrictModel):
+    status: str = "APPROVED"

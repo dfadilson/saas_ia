@@ -82,6 +82,10 @@ O produto deve priorizar simplicidade, confiabilidade, segurança e viabilidade 
 
 O produto compartilha um core de atendimento e agenda. Cada estabelecimento terá `vertical_type` e `enabled_modules` para identificar sua vertical e os módulos habilitados. A estrutura pode acomodar verticais futuras, mas o MVP será oferecido e validado exclusivamente para Pet Shops; flags de módulo não significam que funcionalidades de outras verticais estejam implementadas. O backend deve validar a vertical e os módulos habilitados em cada operação e exigir `pet_id` nos agendamentos quando `vertical_type = 'PETSHOP'`, embora a coluna seja anulável para permitir extensões futuras do schema.
 
+### Agenda e capacidade
+
+Os horários semanais são armazenados por tenant e interpretados no fuso horário local do estabelecimento. A disponibilidade considera a duração do serviço e agendamentos em estados ativos. Reservas atribuídas a profissionais não podem se sobrepor, regra protegida por constraint no PostgreSQL. Reservas sem profissional usam `tenants.max_concurrent_appointments` como limite simultâneo configurável por estabelecimento; estados cancelados e `NO_SHOW` liberam a capacidade.
+
 
 
 5\. Módulos do MVP

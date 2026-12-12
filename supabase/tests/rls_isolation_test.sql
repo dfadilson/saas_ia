@@ -42,6 +42,11 @@ VALUES
   ('a5000000-0000-4000-8000-000000000001', 'a1000000-0000-4000-8000-000000000001', 'Banho sintético A', 60, 5000),
   ('b5000000-0000-4000-8000-000000000001', 'b1000000-0000-4000-8000-000000000001', 'Banho sintético B', 60, 6000);
 
+INSERT INTO public.tenant_business_hours (id, tenant_id, weekday, opens_at, closes_at)
+VALUES
+  ('a5100000-0000-4000-8000-000000000001', 'a1000000-0000-4000-8000-000000000001', 1, '09:00', '17:00'),
+  ('b5100000-0000-4000-8000-000000000001', 'b1000000-0000-4000-8000-000000000001', 1, '09:00', '17:00');
+
 INSERT INTO public.professionals (id, tenant_id, display_name)
 VALUES
   ('a6000000-0000-4000-8000-000000000001', 'a1000000-0000-4000-8000-000000000001', 'Profissional Sintético A'),
@@ -54,6 +59,37 @@ INSERT INTO public.appointments (
 VALUES
   ('a7000000-0000-4000-8000-000000000001', 'a1000000-0000-4000-8000-000000000001', 'a3000000-0000-4000-8000-000000000001', 'a4000000-0000-4000-8000-000000000001', 'a5000000-0000-4000-8000-000000000001', 'a6000000-0000-4000-8000-000000000001', now() + interval '1 day', now() + interval '2 days', 'CONFIRMED'),
   ('b7000000-0000-4000-8000-000000000001', 'b1000000-0000-4000-8000-000000000001', 'b3000000-0000-4000-8000-000000000001', 'b4000000-0000-4000-8000-000000000001', 'b5000000-0000-4000-8000-000000000001', 'b6000000-0000-4000-8000-000000000001', now() + interval '1 day', now() + interval '2 days', 'CONFIRMED');
+
+-- Canceled/no-show and unassigned appointments must not participate in the
+-- per-professional exclusion rule.
+INSERT INTO public.appointments (
+  id, tenant_id, customer_id, pet_id, service_id, professional_id,
+  starts_at, ends_at, status
+)
+VALUES
+  ('a7000000-0000-4000-8000-000000000002', 'a1000000-0000-4000-8000-000000000001', 'a3000000-0000-4000-8000-000000000001', 'a4000000-0000-4000-8000-000000000001', 'a5000000-0000-4000-8000-000000000001', 'a6000000-0000-4000-8000-000000000001', now() + interval '1 day 1 hour', now() + interval '1 day 2 hours', 'CANCELED'),
+  ('a7000000-0000-4000-8000-000000000003', 'a1000000-0000-4000-8000-000000000001', 'a3000000-0000-4000-8000-000000000001', 'a4000000-0000-4000-8000-000000000001', 'a5000000-0000-4000-8000-000000000001', 'a6000000-0000-4000-8000-000000000001', now() + interval '1 day 1 hour', now() + interval '1 day 2 hours', 'NO_SHOW'),
+  ('a7000000-0000-4000-8000-000000000004', 'a1000000-0000-4000-8000-000000000001', 'a3000000-0000-4000-8000-000000000001', 'a4000000-0000-4000-8000-000000000001', 'a5000000-0000-4000-8000-000000000001', NULL, now() + interval '1 day 1 hour', now() + interval '1 day 2 hours', 'CONFIRMED');
+
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO public.appointments (
+      tenant_id, customer_id, pet_id, service_id, professional_id,
+      starts_at, ends_at, status
+    ) VALUES (
+      'a1000000-0000-4000-8000-000000000001',
+      'a3000000-0000-4000-8000-000000000001',
+      'a4000000-0000-4000-8000-000000000001',
+      'a5000000-0000-4000-8000-000000000001',
+      'a6000000-0000-4000-8000-000000000001',
+      now() + interval '1 day 1 hour', now() + interval '1 day 2 hours', 'CONFIRMED'
+    );
+    RAISE EXCEPTION 'Overlapping professional booking unexpectedly succeeded';
+  EXCEPTION WHEN exclusion_violation THEN NULL;
+  END;
+END;
+$$;
 
 INSERT INTO public.pickup_deliveries (
   id, tenant_id, appointment_id, driver_user_id, address_line, status
@@ -127,16 +163,31 @@ BEGIN
 
   BEGIN
     INSERT INTO public.appointments (
-      tenant_id, customer_id, pet_id, service_id, starts_at, ends_at
+      tenant_id, customer_id, pet_id, service_id, professional_id, starts_at, ends_at
     ) VALUES (
       'a1000000-0000-4000-8000-000000000001',
       'a3000000-0000-4000-8000-000000000001',
       'b4000000-0000-4000-8000-000000000001',
       'a5000000-0000-4000-8000-000000000001',
+      'a6000000-0000-4000-8000-000000000001',
       now() + interval '3 days', now() + interval '3 days 1 hour'
     );
     RAISE EXCEPTION 'Appointment with cross-tenant pet unexpectedly succeeded';
   EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
+
+  SELECT count(*) INTO v_count FROM public.tenant_business_hours
+  WHERE tenant_id = 'a1000000-0000-4000-8000-000000000001';
+  IF v_count <> 1 THEN RAISE EXCEPTION 'Tenant A should read its own business hours'; END IF;
+  SELECT count(*) INTO v_count FROM public.tenant_business_hours
+  WHERE tenant_id = 'b1000000-0000-4000-8000-000000000001';
+  IF v_count <> 0 THEN RAISE EXCEPTION 'Tenant A must not read tenant B business hours'; END IF;
+
+  BEGIN
+    INSERT INTO public.tenant_business_hours (tenant_id, weekday, opens_at, closes_at)
+    VALUES ('a1000000-0000-4000-8000-000000000001', 2, '09:00', '17:00');
+    RAISE EXCEPTION 'Receptionist unexpectedly changed business hours';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
 
   BEGIN

@@ -19,6 +19,8 @@ def execute_query(query: Any, *, operation: str) -> list[dict[str, Any]]:
         )
         if code == "23505":
             raise HTTPException(status_code=409, detail="Conflicting resource") from None
+        if code in {"23P01", "P0001"}:
+            raise HTTPException(status_code=409, detail="Requested time is unavailable") from None
         if code == "23503":
             raise HTTPException(status_code=409, detail="Related resource is unavailable") from None
         if code == "23514":

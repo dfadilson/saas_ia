@@ -27,6 +27,8 @@ class FakeQuery:
         self.table_name = table
         self.filters: dict[str, object] = {}
         self.insert_row: dict[str, object] | None = None
+        self.update_row: dict[str, object] | None = None
+        self.membership_filters: dict[str, list[object]] = {}
 
     def select(self, _: str) -> "FakeQuery":
         return self
@@ -35,14 +37,31 @@ class FakeQuery:
         self.filters[key] = value
         return self
 
+    def in_(self, key: str, values: list[object]) -> "FakeQuery":
+        self.membership_filters[key] = values
+        return self
+
+    def lt(self, _: str, __: object) -> "FakeQuery":
+        return self
+
+    def gt(self, _: str, __: object) -> "FakeQuery":
+        return self
+
+    def gte(self, _: str, __: object) -> "FakeQuery":
+        return self
+
     def limit(self, _: int) -> "FakeQuery":
         return self
 
-    def order(self, _: str) -> "FakeQuery":
+    def order(self, _: str, **__: object) -> "FakeQuery":
         return self
 
     def insert(self, row: dict[str, object]) -> "FakeQuery":
         self.insert_row = row
+        return self
+
+    def update(self, row: dict[str, object]) -> "FakeQuery":
+        self.update_row = row
         return self
 
     def execute(self) -> SimpleNamespace:
@@ -50,6 +69,7 @@ class FakeQuery:
             row = {"id": str(uuid4()), **self.insert_row}
             if self.table_name == "appointments":
                 row.setdefault("status", "PENDING_CONFIRMATION")
+            self.client.rows.setdefault(self.table_name, []).append(row)
             self.client.inserted.append((self.table_name, row))
             return SimpleNamespace(data=[row])
 
@@ -57,7 +77,12 @@ class FakeQuery:
         filtered = [
             row for row in rows
             if all(str(row.get(key)) == str(value) for key, value in self.filters.items())
+            and all(str(row.get(key)) in {str(item) for item in values} for key, values in self.membership_filters.items())
         ]
+        if self.update_row is not None:
+            for row in filtered:
+                row.update(self.update_row)
+            return SimpleNamespace(data=filtered)
         return SimpleNamespace(data=filtered)
 
 
@@ -82,6 +107,8 @@ class FakeSupabase:
                     "name": "Pet Shop Sintético",
                     "vertical_type": vertical_type,
                     "enabled_modules": modules if modules is not None else {"pets": True, "pickup_delivery": True},
+                    "timezone": "America/Sao_Paulo",
+                    "max_concurrent_appointments": 1,
                     "is_active": True,
                 }
             ],
@@ -93,10 +120,47 @@ class FakeSupabase:
             "customers": [],
             "pets": [],
             "appointments": [],
+            "pickup_deliveries": [],
+            "knowledge_base_entries": [],
+            "tenant_business_hours": [],
         }
 
     def table(self, name: str) -> FakeQuery:
         return FakeQuery(self, name)
+
+class FakeRPC:
+    def __init__(self, client: FakeSupabase, name: str, arguments: dict[str, object]) -> None:
+        self.client, self.name, self.arguments = client, name, arguments
+
+    def execute(self) -> SimpleNamespace:
+        assert self.name == "create_appointment_if_available"
+        appointment = {
+            "id": str(uuid4()),
+            "tenant_id": self.arguments["p_tenant_id"],
+            "customer_id": self.arguments["p_customer_id"],
+            "pet_id": self.arguments["p_pet_id"],
+            "service_id": self.arguments["p_service_id"],
+            "professional_id": self.arguments["p_professional_id"],
+            "starts_at": self.arguments["p_starts_at"],
+            "ends_at": self.arguments["p_ends_at"],
+            "status": "PENDING_CONFIRMATION",
+            "requires_pickup": self.arguments["p_requires_pickup"],
+        }
+        self.client.rows["appointments"].append(appointment)
+        self.client.inserted.append(("appointments", appointment))
+        if self.arguments["p_requires_pickup"]:
+            delivery = {
+                "id": str(uuid4()),
+                "tenant_id": self.arguments["p_tenant_id"],
+                "appointment_id": appointment["id"],
+                "driver_user_id": None,
+                "address_line": self.arguments["p_pickup_address"],
+                "notes": self.arguments["p_pickup_notes"],
+                "status": "SCHEDULED",
+            }
+            self.client.rows["pickup_deliveries"].append(delivery)
+            self.client.inserted.append(("pickup_deliveries", delivery))
+        return SimpleNamespace(data=[appointment])
 
 
 def make_user(*, role: str = "RECEPTIONIST", aal: str = "aal1") -> AuthenticatedUser:
