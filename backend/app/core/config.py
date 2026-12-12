@@ -1,0 +1,64 @@
+from functools import lru_cache
+from typing import Literal
+from urllib.parse import urlparse
+
+from pydantic import SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        env_ignore_empty=True,
+        extra="ignore",
+    )
+
+    APP_ENV: Literal["development", "test", "production"] = "development"
+    SUPABASE_URL: str
+    SUPABASE_ANON_KEY: SecretStr
+    SUPABASE_SERVICE_ROLE_KEY: SecretStr
+    SUPABASE_JWT_SECRET: SecretStr | None = None
+    CORS_ORIGINS: str = ""
+
+    @field_validator("SUPABASE_URL")
+    @classmethod
+    def validate_supabase_url(cls, value: str) -> str:
+        normalized = value.strip().rstrip("/")
+        parsed = urlparse(normalized)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("SUPABASE_URL must be an absolute HTTP(S) URL")
+        return normalized
+
+    @field_validator("SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY")
+    @classmethod
+    def validate_supabase_keys(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().strip():
+            raise ValueError("Supabase API keys must not be empty")
+        return value
+
+    @model_validator(mode="after")
+    def validate_production_settings(self) -> "Settings":
+        if self.APP_ENV == "production":
+            if urlparse(self.SUPABASE_URL).scheme != "https":
+                raise ValueError("SUPABASE_URL must use HTTPS in production")
+            if "*" in self.cors_origins:
+                raise ValueError("Wildcard CORS origins are forbidden in production")
+        return self
+
+    @property
+    def cors_origins(self) -> list[str]:
+        return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+
+    @property
+    def supabase_issuer(self) -> str:
+        return f"{self.SUPABASE_URL}/auth/v1"
+
+    @property
+    def supabase_jwks_url(self) -> str:
+        return f"{self.supabase_issuer}/.well-known/jwks.json"
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()
