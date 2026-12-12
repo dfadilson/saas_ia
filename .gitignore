@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+.venv/
+*.pyc
+
+# Node.js / Next.js
+node_modules/
+.next/
+out/
+
+# Environment files and secrets
+.env
+.env.*
+!.env.example
+
+# Docker and local data
+docker-compose.override.yml
+**/volumes/
+**/data/
+
+# Logs
+*.log
+logs/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
