@@ -78,6 +78,10 @@ O produto deve priorizar simplicidade, confiabilidade, segurança e viabilidade 
 
 \* Integrações desacopladas por adaptadores.
 
+### Modelo modular por estabelecimento
+
+O produto compartilha um core de atendimento e agenda. Cada estabelecimento terá `vertical_type` e `enabled_modules` para identificar sua vertical e os módulos habilitados. A estrutura pode acomodar verticais futuras, mas o MVP será oferecido e validado exclusivamente para Pet Shops; flags de módulo não significam que funcionalidades de outras verticais estejam implementadas. O backend deve validar a vertical e os módulos habilitados em cada operação e exigir `pet_id` nos agendamentos quando `vertical_type = 'PETSHOP'`, embora a coluna seja anulável para permitir extensões futuras do schema.
+
 
 
 5\. Módulos do MVP
