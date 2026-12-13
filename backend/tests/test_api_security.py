@@ -282,7 +282,11 @@ async def test_tenant_admin_without_aal2_cannot_create_service(client: AsyncClie
 
 
 @pytest.mark.asyncio
-async def test_tenant_admin_with_aal2_can_create_service(client: AsyncClient) -> None:
+async def test_tenant_admin_with_aal2_can_create_service(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def record_audit(**_: object) -> None:
+        return None
+
+    monkeypatch.setattr("app.api.v1.endpoints.services.record_audit_log", record_audit)
     fake = FakeSupabase(role="TENANT_ADMIN")
     override_auth(fake, user=make_user(aal="aal2"))
     response = await client.post(

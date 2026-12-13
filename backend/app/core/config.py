@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     GEMINI_MODEL: str = "gemini-2.5-flash"
     EVOLUTION_API_BASE_URL: str | None = None
     EVOLUTION_API_GLOBAL_KEY: SecretStr | None = None
+    INTERNAL_API_TOKEN: SecretStr | None = None
 
     @field_validator("SUPABASE_URL")
     @classmethod

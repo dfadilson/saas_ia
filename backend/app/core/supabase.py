@@ -21,8 +21,10 @@ def get_service_supabase_client() -> Client:
     """Return the privileged client for tightly scoped system operations only.
 
     Use exclusively for webhook ingress and instance/tenant resolution before a
-    user session exists, plus trusted audit_logs writes. This key bypasses RLS;
-    never use it for tenant CRUD, return it to clients, or log it.
+    user session exists, trusted audit_logs writes, and the X-Internal-Token
+    catalog read endpoints. Catalog queries must filter every table by the
+    tenant_id authenticated by that internal credential. This key bypasses RLS;
+    never use it for ordinary tenant CRUD, return it to clients, or log it.
     """
     settings = get_settings()
     return create_client(

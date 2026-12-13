@@ -12,6 +12,7 @@
 - Supabase Auth autentica usuários. FastAPI valida tokens e verifica assinatura, emissor, audiência, validade e identidade antes de autorizar uma requisição.
 - O tenant e o papel efetivos são obtidos de `tenant_memberships`, não aceitos diretamente de headers ou payloads do frontend.
 - TOTP é o método inicial de MFA para `PLATFORM_OWNER` e `TENANT_ADMIN`. Rotas sensíveis exigem que o backend verifique o nível `aal2` do token Supabase validado. A interface não é a barreira de segurança.
+- As políticas RLS de escrita do catálogo também conferem `aal2` para `TENANT_ADMIN`, reduzindo o risco de contorno da dependência FastAPI por acesso direto ao PostgREST.
 - Fluxos de recuperação e troca do segundo fator devem preservar a exigência de MFA e produzir auditoria; detalhes operacionais precisam ser definidos antes da ativação em produção.
 - Chaves privilegiadas do Supabase permanecem somente em serviços backend confiáveis e nunca são enviadas ao navegador.
 
@@ -41,6 +42,7 @@
 - Rejeitar eventos inválidos, canais revogados e payloads incompatíveis; limitar taxa e registrar resultados sem vazar credenciais.
 - Segredos de integração devem ser mascarados em consultas administrativas e nunca repassados a n8n, IA ou navegador além do mínimo indispensável.
 - Workflows n8n recebem apenas dados e credenciais estritamente necessários; webhooks de retorno devem ser autenticados e não podem contornar regras do backend.
+- O endpoint interno de catálogo usa `INTERNAL_API_TOKEN`, segredo somente de servidor, e sempre exige `tenant_id`; consultas com `service_role` devem filtrar esse tenant em cada tabela. O token compartilhado equivale a acesso de leitura a qualquer tenant e só pode ser disponibilizado ao workflow n8n confiável, sem exposição a usuários do tenant ou ao navegador. Antes de permitir workflows independentes por estabelecimento, substituir essa credencial compartilhada por tokens escopados por tenant.
 
 ## Segurança da IA (Gemini API)
 

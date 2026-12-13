@@ -1,0 +1,87 @@
+"use client";
+
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { api, type ChatMessage, type Conversation } from "@/lib/api";
+import { formatDateTime } from "@/lib/format";
+import { InlineError, LoadingRows, PageTitle, StatusPill } from "@/components/page-title";
+import { usePortal } from "@/components/portal-context";
+
+export default function WhatsAppPage() {
+  const { tenant } = usePortal();
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [selected, setSelected] = useState("");
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messagesFor, setMessagesFor] = useState("");
+  const [filter, setFilter] = useState("ALL");
+  const [loading, setLoading] = useState(true);
+  const [messagesLoading, setMessagesLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [text, setText] = useState("");
+  const [error, setError] = useState("");
+
+  const loadConversations = useCallback(async () => {
+    if (!tenant) return;
+    try {
+      const data = await api.conversations(tenant.tenant_id, filter === "ALL" ? undefined : filter);
+      setConversations(data);
+      setError("");
+      if (!selected && data[0]) setSelected(data[0].id);
+      if (selected && !data.some((item) => item.id === selected)) setSelected(data[0]?.id ?? "");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Não foi possível carregar as conversas."); }
+    finally { setLoading(false); }
+  }, [tenant, filter, selected]);
+
+  // Fetching is an external sync; state changes happen after the API response arrives.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useEffect(() => { void loadConversations(); }, [loadConversations]);
+  useEffect(() => {
+    if (!tenant || !selected) return;
+    let active = true;
+    api.messages(tenant.tenant_id, selected).then((data) => { if (active) { setMessages(data); setMessagesFor(selected); setError(""); } }).catch((cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : "Não foi possível carregar as mensagens."); }).finally(() => { if (active) setMessagesLoading(false); });
+    return () => { active = false; };
+  }, [tenant, selected]);
+
+  const current = conversations.find((item) => item.id === selected) ?? null;
+
+  async function changeMode(action: "handoff" | "resume") {
+    if (!tenant || !current) return;
+    setBusy(true); setError("");
+    try {
+      if (action === "handoff") await api.handoff(tenant.tenant_id, current.id);
+      else await api.resumeAi(tenant.tenant_id, current.id);
+      await loadConversations();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Não foi possível atualizar o atendimento."); }
+    finally { setBusy(false); }
+  }
+
+  async function sendReply(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!tenant || !current || !text.trim()) return;
+    setBusy(true); setError("");
+    try {
+      await api.reply(tenant.tenant_id, current.id, text.trim());
+      setText("");
+      setMessages(await api.messages(tenant.tenant_id, current.id));
+      setMessagesFor(current.id);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Não foi possível enviar a resposta."); }
+    finally { setBusy(false); }
+  }
+
+  return <>
+    <PageTitle eyebrow="Atendimento ao cliente" title="WhatsApp" description="Acompanhe as conversas atendidas pela IA e assuma quando a equipe precisar intervir." />
+    {error && <div className="mb-4"><InlineError message={error} /></div>}
+    <div className="grid min-h-[600px] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_2px_8px_rgba(15,23,42,.025)] lg:grid-cols-[320px_1fr]">
+      <aside className={`${selected ? "hidden lg:flex" : "flex"} flex-col border-r border-slate-100`}>
+        <div className="border-b border-slate-100 p-4"><div className="flex items-center justify-between"><h2 className="text-sm font-semibold">Conversas</h2><span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] text-slate-500">{conversations.length}</span></div><div className="mt-4 flex rounded-lg bg-slate-100 p-1">{[["ALL", "Todas"], ["HUMAN_HANDOFF", "Equipe"], ["AI_ACTIVE", "IA"]].map(([value, label]) => <button key={value} onClick={() => { setFilter(value); setSelected(""); }} className={`flex-1 rounded-md px-2 py-2 text-[10px] font-semibold ${filter === value ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}`}>{label}</button>)}</div></div>
+        <div className="flex-1 overflow-y-auto">{loading ? <div className="p-4"><LoadingRows /></div> : conversations.length === 0 ? <div className="p-7 text-center text-xs leading-5 text-slate-500">Nenhuma conversa neste filtro.</div> : conversations.map((conversation) => <button key={conversation.id} onClick={() => setSelected(conversation.id)} className={`flex w-full items-start gap-3 border-b border-slate-50 p-4 text-left hover:bg-slate-50 ${selected === conversation.id ? "bg-emerald-50/60" : ""}`}><span className="grid size-10 shrink-0 place-items-center rounded-full bg-emerald-100 text-xs font-bold text-emerald-800">{conversation.remote_phone_e164.slice(-2)}</span><span className="min-w-0 flex-1"><span className="flex items-center justify-between gap-2"><span className="truncate text-sm font-semibold text-slate-800">{conversation.remote_phone_e164}</span><span className="text-[10px] text-slate-400">{formatDateTime(conversation.updated_at)}</span></span><span className="mt-1 block"><StatusPill value={conversation.mode} /></span></span></button>)}</div>
+      </aside>
+      <section className={`${selected ? "flex" : "hidden lg:flex"} min-w-0 flex-col`}>
+        {current ? <><div className="flex items-center justify-between gap-3 border-b border-slate-100 px-4 py-4 sm:px-6"><div className="flex min-w-0 items-center gap-3"><button onClick={() => setSelected("")} aria-label="Voltar para conversas" className="grid size-9 place-items-center rounded-lg border border-slate-200 text-slate-500 lg:hidden">←</button><span className="grid size-10 shrink-0 place-items-center rounded-full bg-emerald-100 text-xs font-bold text-emerald-800">{current.remote_phone_e164.slice(-2)}</span><div className="min-w-0"><p className="truncate text-sm font-semibold">{current.remote_phone_e164}</p><div className="mt-1"><StatusPill value={current.mode} /></div></div></div><div className="flex shrink-0 gap-2">{current.mode === "AI_ACTIVE" ? <button disabled={busy} onClick={() => void changeMode("handoff")} className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900 hover:bg-amber-100">Assumir conversa</button> : current.mode === "HUMAN_HANDOFF" ? <button disabled={busy} onClick={() => void changeMode("resume")} className="rounded-lg bg-emerald-800 px-3 py-2 text-[11px] font-semibold text-white hover:bg-emerald-900">Reativar IA</button> : null}</div></div>
+          <div className="flex-1 space-y-4 overflow-y-auto bg-[#f8faf9] p-4 sm:p-6">{messagesLoading || messagesFor !== selected ? <LoadingRows label="Carregando mensagens..." /> : messages.length === 0 ? <p className="py-16 text-center text-sm text-slate-400">Nenhuma mensagem registrada.</p> : messages.map((message) => <div key={message.id} className={`flex ${message.direction === "OUTBOUND" ? "justify-end" : "justify-start"}`}><div className={`max-w-[85%] rounded-2xl px-4 py-3 shadow-sm sm:max-w-[72%] ${message.direction === "OUTBOUND" ? "rounded-br-md bg-emerald-800 text-white" : "rounded-bl-md border border-slate-100 bg-white text-slate-800"}`}><p className="whitespace-pre-wrap text-sm leading-6">{message.content}</p><p className={`mt-1.5 text-right text-[10px] ${message.direction === "OUTBOUND" ? "text-emerald-100/75" : "text-slate-400"}`}>{message.sender_type === "AI_AGENT" ? "Assistente IA · " : message.sender_type === "HUMAN_AGENT" ? "Equipe · " : ""}{formatDateTime(message.created_at)}</p></div></div>)}</div>
+          {current.mode === "HUMAN_HANDOFF" && <form onSubmit={sendReply} className="flex gap-2 border-t border-slate-100 p-4 sm:p-5"><input value={text} onChange={(event) => setText(event.target.value)} maxLength={4000} placeholder="Escreva uma resposta para o cliente..." className="min-w-0 flex-1 rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-emerald-700" /><button disabled={busy || !text.trim()} className="rounded-xl bg-emerald-800 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50">Enviar</button></form>}
+          {current.mode === "AI_ACTIVE" && <div className="border-t border-slate-100 bg-white px-5 py-4 text-center text-xs text-slate-500">A IA está conduzindo esta conversa. Assuma o atendimento para enviar uma mensagem manual.</div>}
+        </> : <div className="grid flex-1 place-items-center p-8 text-center"><div><span className="text-4xl text-emerald-700">◉</span><p className="mt-3 text-sm font-semibold text-slate-800">Escolha uma conversa</p><p className="mt-1 text-xs text-slate-500">O histórico e as ações aparecem aqui.</p></div></div>}
+      </section>
+    </div>
+  </>;
+}

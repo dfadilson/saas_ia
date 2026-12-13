@@ -10,6 +10,7 @@ Este documento define as regras de isolamento para o MVP do SaaS IA para Pet Sho
 - Toda tabela de domínio pertencente a um estabelecimento deve ter `tenant_id UUID NOT NULL`.
 - Tabelas globais de plataforma e tabelas de identidade sem escopo de estabelecimento são exceções explícitas; não devem receber um `tenant_id` artificial. Vínculos entre usuários e estabelecimentos devem ser representados em `tenant_memberships`.
 - Tabelas multi-tenant devem ter chave única `(tenant_id, id)` e usar chaves estrangeiras compostas `(tenant_id, referenced_id)` para referências a outros registros de domínio. Isso impede referências cruzadas entre estabelecimentos mesmo quando a aplicação erra o filtro.
+- O catálogo segue esse padrão: variantes referenciam serviços por `(tenant_id, service_id)`; regras de raça referenciam tanto `tenant_breeds` quanto `services` com `tenant_id`; pets referenciam `tenant_breeds` no mesmo escopo.
 - `tenant_id` é definido e validado pelo backend a partir da identidade e do vínculo autorizado. Não é aceito como autoridade quando vier apenas de header, query string ou payload do cliente.
 - IDs não substituem autorização: UUIDs difíceis de adivinhar não impedem acesso indevido.
 

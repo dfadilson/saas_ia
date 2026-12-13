@@ -1,7 +1,7 @@
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from supabase import Client
 
 from app.api.v1.schemas import PetCreate, PetRead
@@ -28,7 +28,7 @@ def list_pets(
 ) -> list[dict[str, Any]]:
     return execute_query(
         client.table("pets")
-        .select("id,tenant_id,customer_id,name,species,breed,size,medical_or_behavior_notes")
+        .select("id,tenant_id,customer_id,name,species,breed,size,breed_id,medical_or_behavior_notes")
         .eq("tenant_id", str(context.tenant_id))
         .order("name"),
         operation="list_pets",
@@ -46,10 +46,23 @@ def create_pet(
 ) -> dict[str, Any]:
     row = payload.model_dump()
     row["tenant_id"] = str(context.tenant_id)
+    if payload.breed_id:
+        breeds = execute_query(
+            client.table("tenant_breeds")
+            .select("default_size,is_active")
+            .eq("tenant_id", str(context.tenant_id))
+            .eq("id", str(payload.breed_id))
+            .limit(1),
+            operation="resolve_pet_breed",
+        )
+        if not breeds or not breeds[0]["is_active"]:
+            raise HTTPException(status_code=422, detail="Breed is unavailable for this tenant")
+        if payload.size is None:
+            row["size"] = breeds[0]["default_size"]
     result = execute_query(
         client.table("pets")
         .insert(row)
-        .select("id,tenant_id,customer_id,name,species,breed,size,medical_or_behavior_notes"),
+        .select("id,tenant_id,customer_id,name,species,breed,size,breed_id,medical_or_behavior_notes"),
         operation="create_pet",
     )
     return result[0]

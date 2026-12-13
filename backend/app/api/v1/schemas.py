@@ -1,4 +1,5 @@
 from datetime import date, datetime, time
+from decimal import Decimal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
@@ -16,6 +17,125 @@ class ServiceCreate(StrictModel):
     is_active: bool = True
 
 
+class ServiceStatusUpdate(StrictModel):
+    is_active: bool
+
+
+class ServiceUpdate(StrictModel):
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    description: str | None = Field(default=None, max_length=4000)
+    duration_minutes: int | None = Field(default=None, gt=0, le=1440)
+    price_cents: int | None = Field(default=None, ge=0, le=2147483647)
+
+    @model_validator(mode="after")
+    def require_change(self) -> "ServiceUpdate":
+        if not self.model_fields_set:
+            raise ValueError("At least one service field must be provided")
+        return self
+
+
+class ServiceVariantCreate(StrictModel):
+    pet_size: str = Field(pattern=r"^(SMALL|MEDIUM|LARGE|GIANT|ALL)$")
+    price: Decimal = Field(ge=0, le=Decimal("99999999.99"))
+    duration_minutes: int = Field(gt=0, le=1440)
+    is_active: bool = True
+
+
+class ServiceVariantUpdate(StrictModel):
+    price: Decimal | None = Field(default=None, ge=0, le=Decimal("99999999.99"))
+    duration_minutes: int | None = Field(default=None, gt=0, le=1440)
+    is_active: bool | None = None
+
+
+class VariantStatusUpdate(StrictModel):
+    is_active: bool
+
+
+class ServiceVariantRead(BaseModel):
+    id: UUID
+    tenant_id: UUID
+    service_id: UUID
+    pet_size: str
+    price: Decimal
+    duration_minutes: int
+    is_active: bool
+
+
+class ServiceStatusRead(BaseModel):
+    id: UUID
+    tenant_id: UUID
+    is_active: bool
+
+
+class ServiceVariantStatusRead(BaseModel):
+    id: UUID
+    tenant_id: UUID
+    service_id: UUID
+    is_active: bool
+
+
+class BreedRead(BaseModel):
+    id: UUID
+    tenant_id: UUID
+    name: str
+    species: str
+    default_size: str
+    coat_type: str
+    notes: str | None = None
+    is_active: bool
+
+
+class BreedCreate(StrictModel):
+    name: str = Field(min_length=1, max_length=120)
+    species: str = Field(default="DOG", pattern=r"^(DOG|CAT|OTHER)$")
+    default_size: str = Field(pattern=r"^(SMALL|MEDIUM|LARGE|GIANT)$")
+    coat_type: str = Field(default="SHORT", pattern=r"^(SHORT|MEDIUM|LONG|DOUBLE_COAT)$")
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class BreedUpdate(StrictModel):
+    default_size: str | None = Field(default=None, pattern=r"^(SMALL|MEDIUM|LARGE|GIANT)$")
+    coat_type: str | None = Field(default=None, pattern=r"^(SHORT|MEDIUM|LONG|DOUBLE_COAT)$")
+    notes: str | None = Field(default=None, max_length=2000)
+    is_active: bool | None = None
+
+
+class BreedRuleUpsert(StrictModel):
+    service_id: UUID
+    custom_duration_minutes: int | None = Field(default=None, gt=0, le=1440)
+    custom_price: Decimal | None = Field(default=None, ge=0, le=Decimal("99999999.99"))
+    notes_for_ai: str | None = Field(default=None, max_length=2000)
+
+    @model_validator(mode="after")
+    def require_override(self) -> "BreedRuleUpsert":
+        if self.custom_duration_minutes is None and self.custom_price is None and self.notes_for_ai is None:
+            raise ValueError("At least one rule field is required")
+        return self
+
+
+class PetUpdate(StrictModel):
+    size: str | None = Field(default=None, pattern=r"^(SMALL|MEDIUM|LARGE|GIANT)$")
+    breed_id: UUID | None = None
+
+
+class ServiceQuoteRequest(StrictModel):
+    service_id: UUID
+    pet_id: UUID | None = None
+    breed_id: UUID | None = None
+    pet_size: str | None = Field(default=None, pattern=r"^(SMALL|MEDIUM|LARGE|GIANT)$")
+
+
+class ServiceQuoteRead(BaseModel):
+    available: bool
+    reason: str | None = None
+    service_id: UUID
+    price: Decimal | None = None
+    duration_minutes: int | None = None
+    pet_size: str | None = None
+    source: str | None = None
+    notes_for_ai: str | None = None
+
+
 class ServiceRead(BaseModel):
     id: UUID
     tenant_id: UUID
@@ -24,6 +144,7 @@ class ServiceRead(BaseModel):
     duration_minutes: int
     price_cents: int
     is_active: bool
+    variants: list[ServiceVariantRead] = Field(default_factory=list)
 
 
 class CustomerCreate(StrictModel):
@@ -47,7 +168,8 @@ class PetCreate(StrictModel):
     name: str = Field(min_length=1, max_length=120)
     species: str = Field(min_length=1, max_length=80)
     breed: str | None = Field(default=None, max_length=120)
-    size: str | None = Field(default=None, max_length=40)
+    size: str | None = Field(default=None, pattern=r"^(SMALL|MEDIUM|LARGE|GIANT)$")
+    breed_id: UUID | None = None
     medical_or_behavior_notes: str | None = Field(default=None, max_length=4000)
 
 
@@ -59,6 +181,7 @@ class PetRead(BaseModel):
     species: str
     breed: str | None = None
     size: str | None = None
+    breed_id: UUID | None = None
     medical_or_behavior_notes: str | None = None
 
 
@@ -68,15 +191,15 @@ class AppointmentCreate(StrictModel):
     service_id: UUID
     professional_id: UUID | None = None
     starts_at: datetime
-    ends_at: datetime
+    ends_at: datetime | None = None
     requires_pickup: bool = False
     notes: str | None = Field(default=None, max_length=4000)
 
     @model_validator(mode="after")
     def validate_time_range(self) -> "AppointmentCreate":
-        if self.starts_at.tzinfo is None or self.ends_at.tzinfo is None:
+        if self.starts_at.tzinfo is None or (self.ends_at is not None and self.ends_at.tzinfo is None):
             raise ValueError("Appointment timestamps must include a timezone")
-        if self.ends_at <= self.starts_at:
+        if self.ends_at is not None and self.ends_at <= self.starts_at:
             raise ValueError("ends_at must be later than starts_at")
         return self
 

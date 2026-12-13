@@ -42,6 +42,41 @@ VALUES
   ('a5000000-0000-4000-8000-000000000001', 'a1000000-0000-4000-8000-000000000001', 'Banho sintético A', 60, 5000),
   ('b5000000-0000-4000-8000-000000000001', 'b1000000-0000-4000-8000-000000000001', 'Banho sintético B', 60, 6000);
 
+INSERT INTO public.service_variants (tenant_id, service_id, pet_size, price, duration_minutes)
+VALUES
+  ('a1000000-0000-4000-8000-000000000001', 'a5000000-0000-4000-8000-000000000001', 'SMALL', 55.00, 45),
+  ('b1000000-0000-4000-8000-000000000001', 'b5000000-0000-4000-8000-000000000001', 'SMALL', 65.00, 50);
+
+DO $$
+DECLARE
+  v_a_breed UUID;
+  v_b_breed UUID;
+BEGIN
+  SELECT id INTO v_a_breed FROM public.tenant_breeds
+    WHERE tenant_id = 'a1000000-0000-4000-8000-000000000001' AND name = 'Shih Tzu';
+  SELECT id INTO v_b_breed FROM public.tenant_breeds
+    WHERE tenant_id = 'b1000000-0000-4000-8000-000000000001' AND name = 'Shih Tzu';
+  IF v_a_breed IS NULL OR v_b_breed IS NULL THEN RAISE EXCEPTION 'Default breed seed did not run'; END IF;
+  INSERT INTO public.breed_service_rules (tenant_id, breed_id, service_id, custom_duration_minutes, notes_for_ai)
+    VALUES ('a1000000-0000-4000-8000-000000000001', v_a_breed,
+      'a5000000-0000-4000-8000-000000000001', 90, 'Pelagem longa');
+  BEGIN
+    INSERT INTO public.service_variants (tenant_id, service_id, pet_size, price, duration_minutes)
+      VALUES ('a1000000-0000-4000-8000-000000000001',
+        'b5000000-0000-4000-8000-000000000001', 'MEDIUM', 70.00, 60);
+    RAISE EXCEPTION 'Cross-tenant service variant unexpectedly succeeded';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO public.breed_service_rules (tenant_id, breed_id, service_id, custom_duration_minutes)
+      VALUES ('a1000000-0000-4000-8000-000000000001', v_b_breed,
+        'a5000000-0000-4000-8000-000000000001', 90);
+    RAISE EXCEPTION 'Cross-tenant breed rule unexpectedly succeeded';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
+END;
+$$;
+
 INSERT INTO public.tenant_business_hours (id, tenant_id, weekday, opens_at, closes_at)
 VALUES
   ('a5100000-0000-4000-8000-000000000001', 'a1000000-0000-4000-8000-000000000001', 1, '09:00', '17:00'),
@@ -149,6 +184,19 @@ BEGIN
   SELECT count(*) INTO v_count FROM public.customers WHERE tenant_id = 'b1000000-0000-4000-8000-000000000001';
   IF v_count <> 0 THEN RAISE EXCEPTION 'Tenant A must not read tenant B customer'; END IF;
 
+  SELECT count(*) INTO v_count FROM public.service_variants WHERE tenant_id = 'a1000000-0000-4000-8000-000000000001';
+  IF v_count <> 1 THEN RAISE EXCEPTION 'Tenant A should read its own service variant'; END IF;
+  SELECT count(*) INTO v_count FROM public.service_variants WHERE tenant_id = 'b1000000-0000-4000-8000-000000000001';
+  IF v_count <> 0 THEN RAISE EXCEPTION 'Tenant A must not read tenant B service variant'; END IF;
+  SELECT count(*) INTO v_count FROM public.tenant_breeds WHERE tenant_id = 'a1000000-0000-4000-8000-000000000001';
+  IF v_count < 20 THEN RAISE EXCEPTION 'Tenant A should have the seeded breed guide'; END IF;
+  SELECT count(*) INTO v_count FROM public.tenant_breeds WHERE tenant_id = 'b1000000-0000-4000-8000-000000000001';
+  IF v_count <> 0 THEN RAISE EXCEPTION 'Tenant A must not read tenant B breed guide'; END IF;
+  SELECT count(*) INTO v_count FROM public.breed_service_rules WHERE tenant_id = 'a1000000-0000-4000-8000-000000000001';
+  IF v_count <> 1 THEN RAISE EXCEPTION 'Tenant A should read its own breed service rule'; END IF;
+  SELECT count(*) INTO v_count FROM public.breed_service_rules WHERE tenant_id = 'b1000000-0000-4000-8000-000000000001';
+  IF v_count <> 0 THEN RAISE EXCEPTION 'Tenant A must not read tenant B breed service rule'; END IF;
+
   UPDATE public.customers SET full_name = 'Tentativa cruzada'
   WHERE tenant_id = 'b1000000-0000-4000-8000-000000000001';
   GET DIAGNOSTICS v_count = ROW_COUNT;
@@ -250,6 +298,35 @@ END;
 $$;
 
 RESET ROLE;
+
+-- Tenant administrator mutations require aal2 in RLS as well as FastAPI.
+UPDATE public.tenant_memberships SET role = 'TENANT_ADMIN'
+WHERE tenant_id = 'a1000000-0000-4000-8000-000000000001'
+  AND user_id = 'a0000000-0000-4000-8000-000000000001';
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claims', '{"sub":"a0000000-0000-4000-8000-000000000001","role":"authenticated","aal":"aal1"}', TRUE);
+SELECT set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', TRUE);
+DO $$
+DECLARE v_count INTEGER;
+BEGIN
+  UPDATE public.services SET name = 'AAL1 deve falhar'
+  WHERE tenant_id = 'a1000000-0000-4000-8000-000000000001'
+    AND id = 'a5000000-0000-4000-8000-000000000001';
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'Tenant admin without aal2 unexpectedly updated a service'; END IF;
+END;
+$$;
+RESET ROLE;
+
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claims', '{"sub":"a0000000-0000-4000-8000-000000000001","role":"authenticated","aal":"aal2"}', TRUE);
+SELECT set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001', TRUE);
+INSERT INTO public.service_variants (tenant_id, service_id, pet_size, price, duration_minutes)
+VALUES ('a1000000-0000-4000-8000-000000000001', 'a5000000-0000-4000-8000-000000000001', 'GIANT', 95.00, 120);
+RESET ROLE;
+UPDATE public.tenant_memberships SET role = 'RECEPTIONIST'
+WHERE tenant_id = 'a1000000-0000-4000-8000-000000000001'
+  AND user_id = 'a0000000-0000-4000-8000-000000000001';
 
 -- Also exercise the immutability trigger directly as the migration owner,
 -- bypassing API-role grants and RLS so these checks prove the trigger itself.

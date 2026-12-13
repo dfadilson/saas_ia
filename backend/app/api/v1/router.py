@@ -1,10 +1,11 @@
 from fastapi import APIRouter
 
-from app.api.v1.endpoints import appointments, conversations, customers, me, operations, pickup_knowledge, pets, services, webhooks
+from app.api.v1.endpoints import appointments, catalog, conversations, customers, me, operations, pickup_knowledge, pets, services, webhooks
 
 router = APIRouter()
 router.include_router(me.router, prefix="/api/v1")
 router.include_router(services.router, prefix="/api/v1")
+router.include_router(catalog.router, prefix="/api/v1")
 router.include_router(customers.router, prefix="/api/v1")
 router.include_router(pets.router, prefix="/api/v1")
 router.include_router(appointments.router, prefix="/api/v1")

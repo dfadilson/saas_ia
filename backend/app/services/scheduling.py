@@ -54,7 +54,7 @@ def _rows(query: Any) -> list[dict[str, Any]]:
     return result.data or []
 
 
-def available_slots(client: Client, context: TenantContext, day_text: str, service_id: UUID, professional_id: UUID | None, user_id: UUID) -> list[dict[str, Any]]:
+def available_slots(client: Client, context: TenantContext, day_text: str, service_id: UUID, professional_id: UUID | None, user_id: UUID, duration_minutes: int | None = None) -> list[dict[str, Any]]:
     try:
         day = date_type.fromisoformat(day_text)
         tenant = client.table("tenants").select("timezone,max_concurrent_appointments").eq("id", str(context.tenant_id)).limit(1).execute().data[0]
@@ -80,7 +80,7 @@ def available_slots(client: Client, context: TenantContext, day_text: str, servi
     start_text = datetime.combine(day, time.fromisoformat(str(hours[0]["opens_at"])), tzinfo=timezone)
     end_text = datetime.combine(day, time.fromisoformat(str(hours[0]["closes_at"])), tzinfo=timezone)
     appointments = _rows(client.table("appointments").select("professional_id,starts_at,ends_at,status").eq("tenant_id", str(context.tenant_id)).lt("starts_at", end_text.astimezone(ZoneInfo("UTC")).isoformat()).gt("ends_at", start_text.astimezone(ZoneInfo("UTC")).isoformat()))
-    duration = timedelta(minutes=int(services[0]["duration_minutes"]))
+    duration = timedelta(minutes=duration_minutes or int(services[0]["duration_minutes"]))
     slots: list[dict[str, Any]] = []
     for professional in professionals:
         busy = [

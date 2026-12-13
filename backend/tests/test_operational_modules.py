@@ -160,6 +160,7 @@ async def test_receptionist_cannot_create_or_approve_knowledge(operational_clien
 @pytest.mark.asyncio
 async def test_appointment_pickup_is_linked_and_audited(operational_client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.services import scheduling
+    from app.services.quote_service import ServiceQuote
 
     audit_calls: list[dict[str, object]] = []
 
@@ -170,6 +171,7 @@ async def test_appointment_pickup_is_linked_and_audited(operational_client: Asyn
         return [{"professional_id": None, "starts_at": "2035-05-07T13:00:00+00:00", "ends_at": "2035-05-07T14:00:00+00:00"}]
 
     monkeypatch.setattr(scheduling, "available_slots", slots)
+    monkeypatch.setattr("app.services.quote_service.quote_service", lambda *_args, **_kwargs: ServiceQuote(True, UUID("a5000000-0000-4000-8000-000000000001"), duration_minutes=60, pet_size="MEDIUM", source="BASE_SERVICE"))
     monkeypatch.setattr("app.api.v1.endpoints.appointments.record_audit_log", record_audit)
     fake = FakeSupabase(role="MANAGER")
     monkeypatch.setattr(fake, "rpc", lambda name, arguments: FakeRPC(fake, name, arguments), raising=False)
@@ -181,7 +183,6 @@ async def test_appointment_pickup_is_linked_and_audited(operational_client: Asyn
             "pet_id": "a4000000-0000-4000-8000-000000000001",
             "service_id": "a5000000-0000-4000-8000-000000000001",
             "starts_at": "2035-05-07T10:00:00-03:00",
-            "ends_at": "2035-05-07T11:00:00-03:00",
             "requires_pickup": True,
             "pickup": {"address_line": "Rua Sintética, 123", "notes": "Portão azul"},
         },
@@ -189,6 +190,7 @@ async def test_appointment_pickup_is_linked_and_audited(operational_client: Asyn
     assert response.status_code == 201
     appointment = response.json()
     assert appointment["professional_id"] is None
+    assert datetime.fromisoformat(appointment["ends_at"]) == datetime.fromisoformat("2035-05-07T11:00:00-03:00")
     assert len(fake.rows["pickup_deliveries"]) == 1
     delivery = fake.rows["pickup_deliveries"][0]
     assert delivery["appointment_id"] == appointment["id"]

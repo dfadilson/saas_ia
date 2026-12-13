@@ -49,15 +49,24 @@ async def create_appointment(
     if not payload.requires_pickup and payload.pickup is not None:
         raise HTTPException(status_code=422, detail="Pickup details require requires_pickup=true")
 
+    from datetime import timedelta
+    from app.services.quote_service import quote_service
+    quote = quote_service(client, tenant_id=context.tenant_id, service_id=payload.service_id, pet_id=payload.pet_id, expected_customer_id=payload.customer_id)
+    if not quote.available:
+        raise HTTPException(status_code=409, detail=quote.reason or "Service unavailable")
+    effective_ends_at = payload.ends_at or (payload.starts_at + timedelta(minutes=quote.duration_minutes or 0))
+    if effective_ends_at <= payload.starts_at:
+        raise HTTPException(status_code=422, detail="ends_at must be later than starts_at")
+
     if hasattr(client, "rpc"):
         from app.services.scheduling import available_slots
 
         from zoneinfo import ZoneInfo
         tenant = execute_query(client.table("tenants").select("timezone").eq("id", str(context.tenant_id)).limit(1), operation="get_tenant_timezone")[0]
         local_day = payload.starts_at.astimezone(ZoneInfo(tenant["timezone"])).date().isoformat()
-        candidates = available_slots(client, context, local_day, payload.service_id, payload.professional_id, user.sub)
+        candidates = available_slots(client, context, local_day, payload.service_id, payload.professional_id, user.sub, quote.duration_minutes)
         start_utc = payload.starts_at.astimezone(timezone.utc)
-        end_utc = payload.ends_at.astimezone(timezone.utc)
+        end_utc = effective_ends_at.astimezone(timezone.utc)
         exact = [
             item for item in candidates
             if datetime.fromisoformat(item["starts_at"]) == start_utc
@@ -74,7 +83,7 @@ async def create_appointment(
             "p_service_id": str(payload.service_id),
             "p_professional_id": str(selected_professional) if selected_professional is not None else None,
             "p_starts_at": payload.starts_at.isoformat(),
-            "p_ends_at": payload.ends_at.isoformat(),
+            "p_ends_at": effective_ends_at.isoformat(),
             "p_requires_pickup": payload.requires_pickup,
             "p_notes": payload.notes,
             "p_pickup_address": payload.pickup.address_line if payload.pickup else None,
@@ -86,6 +95,7 @@ async def create_appointment(
         return created
 
     row = payload.model_dump(mode="json", exclude={"pickup"})
+    row["ends_at"] = effective_ends_at.isoformat()
     row["tenant_id"] = str(context.tenant_id)
     result = execute_query(
         client.table("appointments")

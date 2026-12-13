@@ -1,0 +1,112 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { api, type Appointment, type Availability, type Customer, type Pet, type Service } from "@/lib/api";
+import { formatDateLong, formatTime, localDateInputValue } from "@/lib/format";
+import { InlineError, LoadingRows, PageTitle, Panel, StatusPill } from "@/components/page-title";
+import { usePortal } from "@/components/portal-context";
+
+export default function AgendaPage() {
+  const { tenant } = usePortal();
+  const [date, setDate] = useState(localDateInputValue());
+  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [services, setServices] = useState<Service[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [pets, setPets] = useState<Pet[]>([]);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [open, setOpen] = useState(false);
+
+  const load = useCallback(async () => {
+    if (!tenant) return;
+    try {
+      const [items, serviceItems, customerItems, petItems] = await Promise.all([
+        api.appointments(tenant.tenant_id, date), api.services(tenant.tenant_id), api.customers(tenant.tenant_id),
+        tenant.enabled_modules.pets ? api.pets(tenant.tenant_id) : Promise.resolve([] as Pet[]),
+      ]);
+      setAppointments(items);
+      setServices(serviceItems.filter((service) => service.is_active));
+      setCustomers(customerItems);
+      setPets(petItems);
+      setError("");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Não foi possível carregar a agenda.");
+    } finally { setLoading(false); }
+  }, [tenant, date]);
+
+  // Fetching is an external sync; load updates React state only after its API promise settles.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useEffect(() => { void load(); }, [load]);
+  const customerById = useMemo(() => new Map(customers.map((customer) => [customer.id, customer.full_name])), [customers]);
+  const serviceById = useMemo(() => new Map(services.map((service) => [service.id, service.name])), [services]);
+  const petById = useMemo(() => new Map(pets.map((pet) => [pet.id, pet.name])), [pets]);
+
+  return <>
+    <PageTitle eyebrow="Organização da equipe" title="Agenda" description="Consulte os horários e acompanhe os atendimentos do estabelecimento." action={tenant && ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST"].includes(tenant.role) ? <button onClick={() => setOpen(true)} className="rounded-xl bg-emerald-800 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-900">＋ Novo agendamento</button> : undefined} />
+    {error && <div className="mb-5"><InlineError message={error} /></div>}
+    <Panel title="Atendimentos" subtitle={formatDateLong(new Date(`${date}T12:00:00`))} action={<input aria-label="Dia da agenda" type="date" value={date} onChange={(event) => setDate(event.target.value)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs outline-none focus:border-emerald-700" />}>
+      {loading ? <LoadingRows /> : appointments.length === 0 ? <EmptyAppointments onCreate={() => setOpen(true)} /> : <div className="overflow-x-auto"><table className="w-full min-w-[680px] text-left"><thead><tr className="border-b border-slate-100 text-[10px] uppercase tracking-wider text-slate-400"><th className="pb-3 font-semibold">Horário</th><th className="pb-3 font-semibold">Cliente</th><th className="pb-3 font-semibold">Pet</th><th className="pb-3 font-semibold">Serviço</th><th className="pb-3 font-semibold">Status</th></tr></thead><tbody>{appointments.map((appointment) => <tr key={appointment.id} className="border-b border-slate-50 last:border-0"><td className="py-4 text-sm font-semibold text-slate-800">{formatTime(appointment.starts_at)} – {formatTime(appointment.ends_at)}</td><td className="py-4 text-sm text-slate-700">{customerById.get(appointment.customer_id) ?? "Cliente"}</td><td className="py-4 text-sm text-slate-600">{appointment.pet_id ? petById.get(appointment.pet_id) ?? "Pet" : "—"}</td><td className="py-4 text-sm text-slate-600">{serviceById.get(appointment.service_id) ?? "Serviço"}</td><td className="py-4"><StatusPill value={appointment.status} /></td></tr>)}</tbody></table></div>}
+    </Panel>
+    {open && tenant && ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST"].includes(tenant.role) && <AppointmentDialog tenantId={tenant.tenant_id} vertical={tenant.vertical_type} modules={tenant.enabled_modules} role={tenant.role} services={services} customers={customers} pets={pets} onClose={() => setOpen(false)} onCreated={() => { setOpen(false); void load(); }} />}
+  </>;
+}
+
+function EmptyAppointments({ onCreate }: { onCreate: () => void }) {
+  return <div className="rounded-xl bg-slate-50 px-4 py-12 text-center"><span className="text-3xl text-emerald-700">▦</span><p className="mt-3 text-sm font-semibold text-slate-800">Nenhum horário cadastrado neste dia</p><p className="mt-1 text-xs text-slate-500">A disponibilidade é consultada no backend antes de salvar.</p><button onClick={onCreate} className="mt-4 text-xs font-semibold text-emerald-800">Criar agendamento →</button></div>;
+}
+
+function AppointmentDialog({ tenantId, vertical, modules, role, services, customers, pets, onClose, onCreated }: { tenantId: string; vertical: string; modules: Record<string, boolean>; role: string; services: Service[]; customers: Customer[]; pets: Pet[]; onClose: () => void; onCreated: () => void }) {
+  const [serviceId, setServiceId] = useState(services[0]?.id ?? "");
+  const [customerId, setCustomerId] = useState("");
+  const [petId, setPetId] = useState("");
+  const [day, setDay] = useState(localDateInputValue());
+  const [slots, setSlots] = useState<Availability[]>([]);
+  const [slotsKey, setSlotsKey] = useState("");
+  const [slotIndex, setSlotIndex] = useState("");
+  const [requiresPickup, setRequiresPickup] = useState(false);
+  const [pickupAddress, setPickupAddress] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const ownedPets = pets.filter((pet) => pet.customer_id === customerId);
+  const canCreatePickup = modules.pickup_delivery && ["TENANT_ADMIN", "MANAGER"].includes(role);
+  const availabilityKey = `${serviceId}:${day}:${petId}`;
+  const visibleSlots = slotsKey === availabilityKey ? slots : [];
+  const loadingSlots = Boolean(serviceId && day && slotsKey !== availabilityKey);
+
+  useEffect(() => {
+    if (!serviceId || !day || (vertical === "PETSHOP" && !petId)) return;
+    let active = true;
+    api.availability(tenantId, day, serviceId, petId || undefined).then((data) => { if (active) { setSlots(data); setSlotsKey(availabilityKey); setError(""); } }).catch((cause: unknown) => { if (active) { setSlots([]); setSlotsKey(availabilityKey); setError(cause instanceof Error ? cause.message : "Falha ao consultar horários."); } });
+    return () => { active = false; };
+  }, [tenantId, serviceId, day, petId, vertical, availabilityKey]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError("");
+    const selected = visibleSlots[Number(slotIndex)];
+    if (!customerId || !serviceId || slotIndex === "" || !selected || (vertical === "PETSHOP" && !petId)) { setError("Preencha o cliente, o serviço, o horário e o pet."); return; }
+    setBusy(true);
+    try {
+      await api.createAppointment(tenantId, {
+        customer_id: customerId, pet_id: petId || null, service_id: serviceId,
+        professional_id: selected.professional_id, starts_at: selected.starts_at, ends_at: selected.ends_at,
+        requires_pickup: requiresPickup, pickup: requiresPickup ? { address_line: pickupAddress } : null,
+      });
+      onCreated();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Não foi possível salvar o agendamento."); }
+    finally { setBusy(false); }
+  }
+
+  const inputClass = "mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-sm outline-none focus:border-emerald-700 focus:ring-4 focus:ring-emerald-700/10";
+  return <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section role="dialog" aria-modal="true" aria-labelledby="appointment-title" className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl sm:p-8"><div className="mb-6 flex items-start justify-between"><div><p className="text-[10px] font-bold uppercase tracking-[.17em] text-emerald-700">Agenda</p><h2 id="appointment-title" className="mt-1 text-xl font-semibold">Novo agendamento</h2><p className="mt-1 text-xs text-slate-500">Os horários abaixo vêm da disponibilidade validada pelo backend.</p></div><button aria-label="Fechar" onClick={onClose} className="grid size-9 place-items-center rounded-full bg-slate-100 text-lg">×</button></div>
+    <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+      <label className="text-xs font-semibold text-slate-700">Cliente<select required className={inputClass} value={customerId} onChange={(event) => { setCustomerId(event.target.value); setPetId(""); }}><option value="">Selecione um cliente</option>{customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.full_name}</option>)}</select></label>
+      {vertical === "PETSHOP" && <label className="text-xs font-semibold text-slate-700">Pet<select required className={inputClass} value={petId} onChange={(event) => setPetId(event.target.value)}><option value="">Selecione um pet</option>{ownedPets.map((pet) => <option key={pet.id} value={pet.id}>{pet.name}</option>)}</select></label>}
+      <label className="text-xs font-semibold text-slate-700">Serviço<select required className={inputClass} value={serviceId} onChange={(event) => { setServiceId(event.target.value); setSlotIndex(""); }}><option value="">Selecione um serviço</option>{services.map((service) => <option key={service.id} value={service.id}>{service.name} · {service.duration_minutes} min</option>)}</select></label>
+      <label className="text-xs font-semibold text-slate-700">Data<input required type="date" min={localDateInputValue()} className={inputClass} value={day} onChange={(event) => { setDay(event.target.value); setSlotIndex(""); }} /></label>
+      <label className="text-xs font-semibold text-slate-700 sm:col-span-2">Horário disponível<select required className={inputClass} value={slotIndex} onChange={(event) => setSlotIndex(event.target.value)}><option value="">{loadingSlots ? "Consultando disponibilidade..." : visibleSlots.length ? "Selecione um horário" : "Nenhum horário disponível nesta data"}</option>{visibleSlots.map((slot, index) => <option key={`${slot.starts_at}-${slot.professional_id ?? "capacity"}-${index}`} value={String(index)}>{formatTime(slot.starts_at)}{slot.professional_id ? " · profissional atribuído" : " · capacidade geral"}</option>)}</select></label>
+      {canCreatePickup && <div className="sm:col-span-2"><label className="flex items-center gap-2 text-sm text-slate-700"><input type="checkbox" checked={requiresPickup} onChange={(event) => setRequiresPickup(event.target.checked)} className="size-4 accent-emerald-700" />Incluir leva e traz</label>{requiresPickup && <label className="mt-3 block text-xs font-semibold text-slate-700">Endereço para coleta<input required minLength={5} maxLength={500} className={inputClass} value={pickupAddress} onChange={(event) => setPickupAddress(event.target.value)} placeholder="Rua, número, bairro e cidade" /></label>}</div>}
+      {error && <div className="sm:col-span-2"><InlineError message={error} /></div>}
+      <div className="mt-2 flex justify-end gap-3 border-t border-slate-100 pt-5 sm:col-span-2"><button type="button" onClick={onClose} className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-600">Cancelar</button><button disabled={busy || loadingSlots || !visibleSlots.length} className="rounded-xl bg-emerald-800 px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50">{busy ? "Salvando..." : "Criar agendamento"}</button></div>
+    </form></section></div>;
+}

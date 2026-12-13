@@ -86,6 +86,10 @@ O produto compartilha um core de atendimento e agenda. Cada estabelecimento ter�
 
 Os horários semanais são armazenados por tenant e interpretados no fuso horário local do estabelecimento. A disponibilidade considera a duração do serviço e agendamentos em estados ativos. Reservas atribuídas a profissionais não podem se sobrepor, regra protegida por constraint no PostgreSQL. Reservas sem profissional usam `tenants.max_concurrent_appointments` como limite simultâneo configurável por estabelecimento; estados cancelados e `NO_SHOW` liberam a capacidade.
 
+### Catálogo de serviços e raças
+
+Serviços mantêm preço e duração base em centavos para retrocompatibilidade. `service_variants` permite preço decimal e duração por porte; regras opcionais por raça substituem preço e duração individualmente. O fallback é variante do porte, variante `ALL` e, por fim, valor base. A cotação do backend também determina a duração usada na disponibilidade e no agendamento. O guia `tenant_breeds` é isolado por estabelecimento; nomes, portes e pelagens iniciais são sugestões editáveis, não orientação veterinária. `pets.breed_id` é opcional e a coluna de raça textual existente permanece para compatibilidade.
+
 
 
 5\. Módulos do MVP

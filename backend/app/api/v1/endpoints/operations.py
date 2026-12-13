@@ -67,10 +67,17 @@ def get_availability(
     date: str = Query(pattern=r"^\d{4}-\d{2}-\d{2}$"),
     service_id: UUID = Query(),
     professional_id: UUID | None = Query(default=None),
+    pet_id: UUID | None = Query(default=None),
     context: TenantContext = Depends(require_roles({"TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "PROFESSIONAL"})),
     user: AuthenticatedUser = Depends(get_current_user),
     client: Client = Depends(get_authenticated_supabase),
 ) -> list[dict[str, Any]]:
     # Slot calculation and conflict-safe reservation are handled in the scheduling service.
     from app.services.scheduling import available_slots
-    return available_slots(client, context, date, service_id, professional_id, user.sub)
+    from app.services.quote_service import quote_service
+    if context.vertical_type == "PETSHOP" and pet_id is None:
+        raise HTTPException(status_code=422, detail="pet_id is required to calculate Pet Shop availability")
+    quote = quote_service(client, tenant_id=context.tenant_id, service_id=service_id, pet_id=pet_id)
+    if not quote.available:
+        raise HTTPException(status_code=409, detail=quote.reason or "Service unavailable")
+    return available_slots(client, context, date, service_id, professional_id, user.sub, quote.duration_minutes)
