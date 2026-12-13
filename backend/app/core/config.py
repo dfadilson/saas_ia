@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     SUPABASE_SERVICE_ROLE_KEY: SecretStr
     SUPABASE_JWT_SECRET: SecretStr | None = None
     CORS_ORIGINS: str = ""
+    GEMINI_API_KEY: SecretStr | None = None
+    GEMINI_MODEL: str = "gemini-2.5-flash"
+    EVOLUTION_API_BASE_URL: str | None = None
+    EVOLUTION_API_GLOBAL_KEY: SecretStr | None = None
 
     @field_validator("SUPABASE_URL")
     @classmethod
@@ -28,6 +32,25 @@ class Settings(BaseSettings):
         parsed = urlparse(normalized)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError("SUPABASE_URL must be an absolute HTTP(S) URL")
+        return normalized
+
+    @field_validator("EVOLUTION_API_BASE_URL")
+    @classmethod
+    def validate_evolution_api_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        normalized = value.strip().rstrip("/")
+        parsed = urlparse(normalized)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("EVOLUTION_API_BASE_URL must be an absolute HTTP(S) URL")
+        return normalized
+
+    @field_validator("GEMINI_MODEL")
+    @classmethod
+    def validate_gemini_model(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("GEMINI_MODEL must not be empty")
         return normalized
 
     @field_validator("SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY")
@@ -42,6 +65,8 @@ class Settings(BaseSettings):
         if self.APP_ENV == "production":
             if urlparse(self.SUPABASE_URL).scheme != "https":
                 raise ValueError("SUPABASE_URL must use HTTPS in production")
+            if self.EVOLUTION_API_BASE_URL and urlparse(self.EVOLUTION_API_BASE_URL).scheme != "https":
+                raise ValueError("EVOLUTION_API_BASE_URL must use HTTPS in production")
             if "*" in self.cors_origins:
                 raise ValueError("Wildcard CORS origins are forbidden in production")
         return self

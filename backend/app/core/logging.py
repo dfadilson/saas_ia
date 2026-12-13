@@ -10,7 +10,8 @@ _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b")
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*")
 _SECRET_VALUE_RE = re.compile(
     r"(?i)(authorization|access[_-]?token|refresh[_-]?token|password|"
-    r"secret|api[_-]?key|service[_-]?role[_-]?key|supabase_[a-z0-9_]*(?:key|secret))"
+    r"secret|api[_-]?key|service[_-]?role[_-]?key|supabase_[a-z0-9_]*(?:key|secret)|"
+    r"gemini[_-]?api[_-]?key|evolution[_-]?api[_-]?global[_-]?key)"
     r"(\s*[=:]\s*)[^\s,;]+"
 )
 _PHONE_RE = re.compile(r"(?<!\w)\+?\d[\d ().-]{8,}\d(?!\w)")
