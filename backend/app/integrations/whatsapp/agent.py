@@ -280,5 +280,5 @@ async def process_customer_message(*, tenant_id: UUID, conversation: dict[str, A
         response, handoff = await (agent or WhatsAppAgent()).respond(tenant_id=tenant_id, conversation=conversation, history=list(reversed(history)))
         return response, handoff
     except Exception as exc:
-        logger.warning("whatsapp_agent_failed error_type=%s", type(exc).__name__)
+        logger.exception("whatsapp_agent_failed error_type=%s detail=%s", type(exc).__name__, str(exc))
         return "Não consegui concluir isso automaticamente. Vou encaminhar para a equipe.", True
