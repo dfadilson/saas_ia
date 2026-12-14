@@ -10,13 +10,6 @@ from app.core.config import get_settings
 from app.core.database import execute_query
 
 logger = logging.getLogger(__name__)
-_TOOLS = [
-    {"name": "list_services", "description": "Lista serviços ativos e preços deste estabelecimento"},
-    {"name": "check_availability", "description": "Consulta horários disponíveis para um serviço e data", "parameters": {"type": "object", "properties": {"service_name": {"type": "string"}, "date": {"type": "string", "description": "Data ISO YYYY-MM-DD"}}, "required": ["service_name", "date"]}},
-    {"name": "upsert_customer_and_pet", "description": "Atualiza dados do tutor e opcionalmente cadastra o pet", "parameters": {"type": "object", "properties": {"full_name": {"type": "string"}, "pet_name": {"type": "string"}, "species": {"type": "string"}, "breed": {"type": "string"}}, "required": ["full_name"]}},
-    {"name": "create_appointment", "description": "Valida e apresenta proposta; a efetivação exige confirmação explícita em nova mensagem", "parameters": {"type": "object", "properties": {"service_name": {"type": "string"}, "pet_name": {"type": "string"}, "starts_at": {"type": "string", "description": "Horário ISO 8601 com fuso"}, "requires_pickup": {"type": "boolean"}, "pickup_address": {"type": "string"}}, "required": ["service_name", "starts_at"]}},
-    {"name": "request_human_handoff", "description": "Solicita atendimento humano quando solicitado ou necessário", "parameters": {"type": "object", "properties": {"reason": {"type": "string"}}, "required": ["reason"]}},
-]
 
 
 class WhatsAppAgent:
@@ -53,8 +46,61 @@ class WhatsAppAgent:
         ]
         contents.extend({"role": "user" if row["direction"] == "INBOUND" else "model", "parts": [row["content"]]} for row in history[-15:])
         from google.genai import types
+        declarations = [
+            types.FunctionDeclaration(name="list_services", description="Lista serviços ativos e preços deste estabelecimento"),
+            types.FunctionDeclaration(
+                name="check_availability",
+                description="Consulta horários disponíveis para um serviço e data",
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "service_name": types.Schema(type=types.Type.STRING),
+                        "date": types.Schema(type=types.Type.STRING, description="Data ISO YYYY-MM-DD"),
+                    },
+                    required=["service_name", "date"],
+                ),
+            ),
+            types.FunctionDeclaration(
+                name="upsert_customer_and_pet",
+                description="Atualiza dados do tutor e opcionalmente cadastra o pet",
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "full_name": types.Schema(type=types.Type.STRING),
+                        "pet_name": types.Schema(type=types.Type.STRING),
+                        "species": types.Schema(type=types.Type.STRING),
+                        "breed": types.Schema(type=types.Type.STRING),
+                    },
+                    required=["full_name"],
+                ),
+            ),
+            types.FunctionDeclaration(
+                name="create_appointment",
+                description="Valida e apresenta proposta; a efetivação exige confirmação explícita em nova mensagem",
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "service_name": types.Schema(type=types.Type.STRING),
+                        "pet_name": types.Schema(type=types.Type.STRING),
+                        "starts_at": types.Schema(type=types.Type.STRING, description="Horário ISO 8601 com fuso"),
+                        "requires_pickup": types.Schema(type=types.Type.BOOLEAN),
+                        "pickup_address": types.Schema(type=types.Type.STRING),
+                    },
+                    required=["service_name", "starts_at"],
+                ),
+            ),
+            types.FunctionDeclaration(
+                name="request_human_handoff",
+                description="Solicita atendimento humano quando solicitado ou necessário",
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={"reason": types.Schema(type=types.Type.STRING)},
+                    required=["reason"],
+                ),
+            ),
+        ]
         config = types.GenerateContentConfig(
-            tools=[types.Tool(function_declarations=[types.FunctionDeclaration(**item) for item in _TOOLS])],
+            tools=[types.Tool(function_declarations=declarations)],
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
             system_instruction=system_instruction,
         )
@@ -71,16 +117,20 @@ class WhatsAppAgent:
             results = []
             for call in calls:
                 name, args = call.name, dict(call.args or {})
-                if name == "list_services": result = await asyncio.to_thread(self._list_services, tenant_id)
-                elif name == "check_availability": result = await asyncio.to_thread(self._check_availability, tenant_id, args)
-                elif name == "upsert_customer_and_pet": result = await asyncio.to_thread(self._upsert_customer_and_pet, tenant_id, conversation, args)
+                if name == "list_services":
+                    result = await asyncio.to_thread(self._list_services, tenant_id)
+                elif name == "check_availability":
+                    result = await asyncio.to_thread(self._check_availability, tenant_id, args)
+                elif name == "upsert_customer_and_pet":
+                    result = await asyncio.to_thread(self._upsert_customer_and_pet, tenant_id, conversation, args)
                 elif name == "create_appointment":
                     result = await asyncio.to_thread(self._propose_appointment, tenant_id, conversation, args)
                     appointment_proposed = bool(result.get("available"))
                 elif name == "request_human_handoff":
                     requested_handoff = True
                     result = {"handoff": True, "reason": str(args.get("reason", ""))[:160]}
-                else: result = {"error": "Ferramenta indisponível"}
+                else:
+                    result = {"error": "Ferramenta indisponível"}
                 results.append(types.Part.from_function_response(name=name, response={"result": result}))
             contents.append(response.candidates[0].content)
             contents.append(types.Content(role="user", parts=results))
@@ -89,7 +139,8 @@ class WhatsAppAgent:
     def _load_context(self, tenant_id: UUID, conversation: dict[str, Any] | None = None) -> dict[str, Any]:
         db = self._db()
         tenant = execute_query(db.table("tenants").select("name,timezone,vertical_type,enabled_modules").eq("id", str(tenant_id)).eq("is_active", True).limit(1), operation="whatsapp_tenant_context")
-        if not tenant: raise RuntimeError("Tenant unavailable")
+        if not tenant:
+            raise RuntimeError("Tenant unavailable")
         customer, pets = [], []
         if conversation and conversation.get("customer_id"):
             customer = execute_query(db.table("customers").select("id,full_name,phone_e164").eq("tenant_id", str(tenant_id)).eq("id", conversation["customer_id"]).limit(1), operation="whatsapp_customer_context")
@@ -147,15 +198,19 @@ class WhatsAppAgent:
         from app.services.scheduling import available_slots
         db = self._db()
         tenant_rows = execute_query(db.table("tenants").select("name,timezone,vertical_type,enabled_modules").eq("id", str(tenant_id)).eq("is_active", True).limit(1), operation="whatsapp_booking_tenant")
-        if not tenant_rows: return {"available": False}
+        if not tenant_rows:
+            return {"available": False}
         tenant = tenant_rows[0]
         services = execute_query(db.table("services").select("id,name,duration_minutes,price_cents").eq("tenant_id", str(tenant_id)).eq("is_active", True), operation="whatsapp_booking_services")
         service = next((row for row in services if row["name"].casefold() == str(args.get("service_name", "")).strip().casefold()), None)
-        if service is None: return {"available": False, "reason": "Serviço não encontrado"}
+        if service is None:
+            return {"available": False, "reason": "Serviço não encontrado"}
         try:
             starts_at = datetime.fromisoformat(str(args.get("starts_at")).replace("Z", "+00:00"))
-            if starts_at.tzinfo is None: return {"available": False, "reason": "Horário precisa informar fuso"}
-            if starts_at <= datetime.now(timezone.utc): return {"available": False, "reason": "Horário no passado"}
+            if starts_at.tzinfo is None:
+                return {"available": False, "reason": "Horário precisa informar fuso"}
+            if starts_at <= datetime.now(timezone.utc):
+                return {"available": False, "reason": "Horário no passado"}
             local_day = starts_at.astimezone(__import__("zoneinfo").ZoneInfo(tenant["timezone"])).date()
         except (ValueError, KeyError):
             return {"available": False, "reason": "Data inválida"}
@@ -163,10 +218,12 @@ class WhatsAppAgent:
         if tenant["vertical_type"] == "PETSHOP":
             if tenant.get("enabled_modules", {}).get("pets") is not True:
                 return {"available": False, "reason": "Módulo pets indisponível"}
-            if not args.get("pet_name"): return {"available": False, "reason": "Informe o nome do pet"}
+            if not args.get("pet_name"):
+                return {"available": False, "reason": "Informe o nome do pet"}
             pets = execute_query(db.table("pets").select("id,name").eq("tenant_id", str(tenant_id)).eq("customer_id", conversation["customer_id"]), operation="whatsapp_booking_pets")
             matches = [pet for pet in pets if pet["name"].casefold() == str(args["pet_name"]).strip().casefold()]
-            if len(matches) != 1: return {"available": False, "reason": "Pet não encontrado ou nome ambíguo"}
+            if len(matches) != 1:
+                return {"available": False, "reason": "Pet não encontrado ou nome ambíguo"}
             pet_id = matches[0]["id"]
         pickup = args.get("requires_pickup") is True
         address = args.get("pickup_address")
@@ -176,7 +233,8 @@ class WhatsAppAgent:
         slots = available_slots(db, context, local_day.isoformat(), UUID(service["id"]), None, UUID(int=0))
         start_utc = starts_at.astimezone(timezone.utc)
         selected = next((slot for slot in slots if datetime.fromisoformat(slot["starts_at"]) == start_utc), None)
-        if selected is None: return {"available": False, "reason": "Horário indisponível; consulte outra opção"}
+        if selected is None:
+            return {"available": False, "reason": "Horário indisponível; consulte outra opção"}
         pending = {"customer_id": conversation["customer_id"], "pet_id": pet_id, "service_id": service["id"], "professional_id": selected["professional_id"], "starts_at": selected["starts_at"], "ends_at": selected["ends_at"], "requires_pickup": pickup, "pickup_address": address.strip() if pickup else None}
         expires = datetime.now(timezone.utc) + timedelta(minutes=15)
         execute_query(db.table("conversations").update({"pending_appointment": pending, "pending_appointment_expires_at": expires.isoformat()}).eq("tenant_id", str(tenant_id)).eq("id", conversation["id"]), operation="save_whatsapp_booking_proposal")
@@ -208,7 +266,8 @@ async def process_customer_message(*, tenant_id: UUID, conversation: dict[str, A
                     "p_pickup_notes": None,
                     "p_source": "WHATSAPP_AI",
                 }), operation="whatsapp_confirm_appointment")
-                if not rows: raise RuntimeError("Appointment RPC returned no row")
+                if not rows:
+                    raise RuntimeError("Appointment RPC returned no row")
                 created = rows[0]
                 execute_query(db.table("conversations").update({"pending_appointment": None, "pending_appointment_expires_at": None}).eq("tenant_id", str(tenant_id)).eq("id", conversation["id"]), operation="clear_whatsapp_booking_proposal")
                 execute_query(db.table("audit_logs").insert({"tenant_id": str(tenant_id), "actor_type": "SYSTEM", "action": "appointment.create", "resource_type": "appointment", "resource_id": created["id"], "metadata": {"source": "WHATSAPP_AI", "requires_pickup": pending["requires_pickup"]}}), operation="audit_whatsapp_appointment")
