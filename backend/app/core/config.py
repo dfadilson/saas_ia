@@ -83,7 +83,7 @@ class Settings(BaseSettings):
         configured = [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
         if configured:
             return configured
-        allowed = ["https://zuxoia.iadeveloper.cloud", "https://clientes.iadeveloper.cloud", "https://app.iadeveloper.cloud"]
+        allowed = ["https://zuxoia.iadeveloper.cloud", "https://cliente.iadeveloper.cloud", "https://app.iadeveloper.cloud"]
         if self.APP_ENV != "production":
             allowed.extend(["http://localhost:3000", "http://127.0.0.1:3000"])
         return allowed

@@ -92,7 +92,7 @@ O `PLATFORM_OWNER` cria tenants e provisiona o primeiro `TENANT_ADMIN` com MFA A
 
 ### Domínios, vitrine e administração
 
-A implantação Next.js compartilha um contêiner e separa a apresentação por host: `zuxoia.iadeveloper.cloud` serve a vitrine pública; `clientes.iadeveloper.cloud` (com os aliases transitórios `cliente` e `portal`) serve login e operação do tenant; `app.iadeveloper.cloud` serve a área global de `PLATFORM_OWNER`. O proxy Next filtra rotas por host para navegação; a autorização efetiva continua no FastAPI e no RLS. Em desenvolvimento local os hosts não restringem as rotas.
+A implantação Next.js compartilha um contêiner e separa a apresentação por host: `zuxoia.iadeveloper.cloud` serve a vitrine pública; `cliente.iadeveloper.cloud` (com os aliases transitórios `clientes` e `portal`) serve login e operação do tenant; `app.iadeveloper.cloud` serve a área global de `PLATFORM_OWNER`. O proxy Next filtra rotas por host para navegação; a autorização efetiva continua no FastAPI e no RLS. Em desenvolvimento local os hosts não restringem as rotas.
 
 As chamadas do frontend ao FastAPI passam pelo Route Handler interno `/api-proxy/[...path]`, que encaminha método, caminho, query string, corpo e os cabeçalhos `Authorization`, `Content-Type` e `Accept` para `process.env.INTERNAL_API_URL`, com fallback `http://saas-core_fastapi:8000`. O navegador usa `NEXT_PUBLIC_API_BASE_URL=/api-proxy` e acessa a API somente pela origem do portal; o endereço interno não é embutido no bundle do cliente. Autenticação, RBAC, MFA e RLS continuam sendo aplicados pelo FastAPI e pelo banco, não pelo proxy. O Route Handler lê `INTERNAL_API_URL` em runtime e responde `502` sem vazar detalhes quando o backend interno está indisponível.
 

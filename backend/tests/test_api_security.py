@@ -424,7 +424,7 @@ def test_production_cors_defaults_to_the_three_official_hosts() -> None:
     settings = get_settings().model_copy(update={"APP_ENV": "production", "CORS_ORIGINS": ""})
     assert set(settings.cors_origins) == {
         "https://zuxoia.iadeveloper.cloud",
-        "https://clientes.iadeveloper.cloud",
+        "https://cliente.iadeveloper.cloud",
         "https://app.iadeveloper.cloud",
     }
 
