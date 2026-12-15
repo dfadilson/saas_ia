@@ -183,7 +183,7 @@ async def test_platform_accounts_stay_protected_from_member_deletion(client: Asy
 
 
 @pytest.mark.asyncio
-async def test_tenant_admin_with_mfa_deletes_staff_but_not_another_admin(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_tenant_admin_with_mfa_deletes_staff_and_another_admin(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = FakeAdminSupabase(role="TENANT_ADMIN")
     manager = add_member(fake, role="MANAGER")
     setup(fake, monkeypatch)
@@ -192,7 +192,8 @@ async def test_tenant_admin_with_mfa_deletes_staff_but_not_another_admin(client:
 
     other_admin = UUID("a0000000-0000-4000-8000-0000000000e2")
     fake.rows["tenant_memberships"].append({"id": str(uuid4()), "tenant_id": str(TENANT_A), "user_id": str(other_admin), "role": "TENANT_ADMIN", "is_active": True})
-    assert (await client.delete(member_url(other_admin))).status_code == 403
+    assert (await client.delete(member_url(other_admin))).status_code == 204  # another administrator may be removed; the actor remains
+    assert [row["user_id"] for row in fake.rows["tenant_memberships"]] == [str(USER_A)]
 
 
 @pytest.mark.asyncio

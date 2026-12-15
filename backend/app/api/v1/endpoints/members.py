@@ -52,6 +52,17 @@ def get_member_actor(
     return MemberActor(TenantContext(tenant_id=tenant_id, name=tenant["name"], vertical_type=tenant["vertical_type"], enabled_modules=tenant.get("enabled_modules") or {}, role=role), False)
 
 
+def _can_manage_admins(member_actor: MemberActor) -> bool:
+    """Only another tenant administrator (with MFA, enforced by get_member_actor) or a platform owner may act on an administrator."""
+    return member_actor.is_platform_owner or member_actor.context.role == "TENANT_ADMIN"
+
+
+def _ensure_another_active_admin(admin: Client, tenant_key: str, user_key: str) -> None:
+    active_admins = execute_query(admin.table("tenant_memberships").select("user_id").eq("tenant_id", tenant_key).eq("role", "TENANT_ADMIN").eq("is_active", True), operation="count_active_tenant_admins")
+    if not any(str(row["user_id"]) != user_key for row in active_admins):
+        raise HTTPException(status_code=409, detail="O estabelecimento precisa manter ao menos um administrador ativo. Crie ou ative outro administrador antes de alterar este.")
+
+
 def _auth_user_id(response: Any) -> UUID:
     user = getattr(response, "user", None)
     if user is None:
@@ -91,11 +102,13 @@ def list_members(
     admin: Client = Depends(get_service_supabase_client),
 ) -> list[dict[str, Any]]:
     context = member_actor.context
-    database = admin if member_actor.is_platform_owner else client
+    sees_admins = _can_manage_admins(member_actor)
+    # RLS hides administrator rows from tenant staff; the explicit tenant_id filter keeps this tenant-scoped.
+    database = admin if sees_admins else client
     rows = execute_query(database.table("tenant_memberships").select("tenant_id,user_id,role,is_active,created_at").eq("tenant_id", str(context.tenant_id)).order("created_at"), operation="list_tenant_members")
     result = []
     for member in rows:
-        if not member_actor.is_platform_owner and (member["role"] == "TENANT_ADMIN" or _is_platform_user(admin, UUID(str(member["user_id"])) )):
+        if not member_actor.is_platform_owner and ((member["role"] == "TENANT_ADMIN" and not sees_admins) or _is_platform_user(admin, UUID(str(member["user_id"])))):
             continue
         try:
             response = admin.auth.admin.get_user_by_id(str(member["user_id"]))
@@ -159,13 +172,20 @@ async def update_member(
     admin: Client = Depends(get_service_supabase_client),
 ) -> dict[str, Any]:
     context = member_actor.context
-    current = _guard_protected_target(admin, tenant_id, member_user_id, allow_tenant_admin=member_actor.is_platform_owner)
+    if member_user_id == actor.sub:
+        raise HTTPException(status_code=403, detail="Você não pode alterar a própria conta.")
+    current = _guard_protected_target(admin, tenant_id, member_user_id, allow_tenant_admin=_can_manage_admins(member_actor))
     changes = payload.model_dump(exclude_unset=True)
     if changes.get("role") == "TENANT_ADMIN" and not member_actor.is_platform_owner:
         raise HTTPException(status_code=403, detail="Tenant administrators cannot be assigned through tenant staff management")
+    target_is_admin = current["role"] == "TENANT_ADMIN"
+    if target_is_admin and not member_actor.is_platform_owner and "role" in changes:
+        raise HTTPException(status_code=403, detail="O papel de um administrador só pode ser alterado pelo dono da plataforma.")
+    if target_is_admin and current["is_active"] and (changes.get("is_active") is False or ("role" in changes and changes["role"] != "TENANT_ADMIN")):
+        _ensure_another_active_admin(admin, str(tenant_id), str(member_user_id))
     if changes.get("role") == "DRIVER" and context.enabled_modules.get("pickup_delivery") is not True:
         raise HTTPException(status_code=422, detail="Pickup module is not enabled for this tenant")
-    database = admin if member_actor.is_platform_owner else client
+    database = admin if (member_actor.is_platform_owner or target_is_admin) else client
     rows = execute_query(database.table("tenant_memberships").update(changes).eq("tenant_id", str(tenant_id)).eq("user_id", str(member_user_id)).select("id,tenant_id,user_id,role,is_active,created_at"), operation="update_tenant_member")
     if not rows:
         raise HTTPException(status_code=404, detail="Member not found")
@@ -203,21 +223,20 @@ async def delete_member(
     """Remove a staff member from this tenant.
 
     The login account is removed too, but only when it belongs to no other tenant.
-    Tenant administrators can only be removed by a platform owner, and never the last active one.
+    Tenant administrators can be removed by another tenant administrator or a platform owner, never by a manager, never oneself, and never the last active one.
     Platform users stay protected, as for other member operations.
     """
     if member_user_id == actor.sub:
         raise HTTPException(status_code=403, detail="Você não pode excluir a própria conta.")
     context = member_actor.context
-    target = _guard_protected_target(admin, tenant_id, member_user_id, allow_tenant_admin=member_actor.is_platform_owner)
-    # Tenant staff act with their own JWT so RLS stays a second barrier; only a platform owner uses the service client.
-    database = admin if member_actor.is_platform_owner else client
+    target = _guard_protected_target(admin, tenant_id, member_user_id, allow_tenant_admin=_can_manage_admins(member_actor))
+    # Tenant staff act with their own JWT so RLS stays a second barrier; the service client is used only for
+    # administrator targets (hidden from RLS by design) and platform owners, after the guards above.
+    database = admin if (member_actor.is_platform_owner or target["role"] == "TENANT_ADMIN") else client
     tenant_key, user_key = str(context.tenant_id), str(member_user_id)
 
     if target["role"] == "TENANT_ADMIN" and target["is_active"]:
-        active_admins = execute_query(admin.table("tenant_memberships").select("user_id").eq("tenant_id", tenant_key).eq("role", "TENANT_ADMIN").eq("is_active", True), operation="count_active_tenant_admins")
-        if not any(str(row["user_id"]) != user_key for row in active_admins):
-            raise HTTPException(status_code=409, detail="O estabelecimento precisa manter ao menos um administrador ativo. Crie ou ative outro administrador antes de excluir este.")
+        _ensure_another_active_admin(admin, tenant_key, user_key)
 
     professionals = execute_query(database.table("professionals").select("id").eq("tenant_id", tenant_key).eq("user_id", user_key), operation="resolve_member_professional")
     if professionals:
