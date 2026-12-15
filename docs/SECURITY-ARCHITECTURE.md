@@ -23,9 +23,13 @@
 - RLS é obrigatória nas tabelas multi-tenant, habilitada e forçada. A identidade de usuário deve ser preservada nas consultas normais para que políticas baseadas no JWT possam operar.
 - `service_role` pode ignorar RLS; mantê-lo restrito a exceções sistêmicas documentadas, com filtro explícito de tenant, validação de IDs e auditoria. Não considerar `FORCE ROW LEVEL SECURITY` proteção contra `BYPASSRLS`.
 - Usar chaves estrangeiras compostas com `tenant_id` para relações entre entidades de tenant e restrições no banco para invariantes de integridade.
-- Convites e alterações de membros são sempre escopados por `tenant_id`; o backend aceita somente papéis do estabelecimento, exige AAL2 para administração e o banco protege a existência de ao menos um `TENANT_ADMIN` ativo.
+- Criação e alterações de membros são sempre escopadas por `tenant_id`; o backend aceita papéis locais, exige AAL2 para operações administrativas de `TENANT_ADMIN` e o banco protege a existência de ao menos um `TENANT_ADMIN` ativo.
 - Agendamentos de profissional têm ABAC no backend e RLS no banco; o perfil só pode atualizar o status nas transições operacionais permitidas.
 - Segredos de banco e de provedores não podem entrar no Git, frontend, mensagens de erro ou logs.
+- A separação de host (`zuxoia.iadeveloper.cloud`, `clientes.iadeveloper.cloud` e `app.iadeveloper.cloud`) é defesa de navegação, nunca autorização: o backend valida papel e MFA em toda rota privilegiada. Os aliases `cliente` e `portal` permanecem apenas para transição.
+- Produção desativa `/docs`, `/redoc` e `/openapi.json`; a publicação deliberada requer `ENABLE_API_DOCS=true`. CORS usa somente os três hosts oficiais em produção; origens locais ficam restritas a desenvolvimento.
+- A captação pública aplica rate limit persistido e armazena fingerprint HMAC do IP, não o IP bruto. Webhooks de lead têm timeout de 5 segundos, usam HTTPS em produção e não recebem segredos no navegador. Lead e contato são PII: restringir a leitura a `PLATFORM_OWNER` com `aal2` e definir retenção/eliminação.
+- Usuários de equipe são criados pelo Auth Admin com domínio fixo `@iadeveloper.cloud`; duplicatas são rejeitadas sem associação automática. Redefinições de senha são limitadas a membros exclusivamente vinculados ao tenant e auditadas sem armazenar a senha. `TENANT_ADMIN` e contas de plataforma não são administráveis pela equipe do tenant.
 
 ## Segurança da API (FastAPI)
 

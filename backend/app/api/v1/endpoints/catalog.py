@@ -2,7 +2,7 @@ import hmac
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from supabase import Client
 
 from app.api.v1.schemas import (
@@ -153,6 +153,21 @@ async def put_breed_service_rule(
     return result
 
 
+@breed_router.get("/service-rules")
+def list_tenant_breed_service_rules(
+    tenant_id: UUID, service_id: UUID | None = Query(default=None),
+    context: TenantContext = Depends(require_module("pets")),
+    _role: TenantContext = Depends(require_roles({"TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "PROFESSIONAL"})),
+    client: Client = Depends(get_authenticated_supabase),
+) -> list[dict[str, Any]]:
+    query = client.table("breed_service_rules").select(
+        "id,tenant_id,breed_id,service_id,custom_duration_minutes,custom_price,notes_for_ai"
+    ).eq("tenant_id", str(context.tenant_id))
+    if service_id is not None:
+        query = query.eq("service_id", str(service_id))
+    return execute_query(query.order("breed_id"), operation="list_tenant_breed_service_rules")
+
+
 @breed_router.get("/{breed_id}/service-rules")
 def list_breed_service_rules(
     tenant_id: UUID, breed_id: UUID, context: TenantContext = Depends(require_module("pets")),
@@ -160,6 +175,36 @@ def list_breed_service_rules(
     client: Client = Depends(get_authenticated_supabase),
 ) -> list[dict[str, Any]]:
     return execute_query(client.table("breed_service_rules").select("id,tenant_id,breed_id,service_id,custom_duration_minutes,custom_price,notes_for_ai").eq("tenant_id", str(context.tenant_id)).eq("breed_id", str(breed_id)), operation="list_breed_service_rules")
+
+
+@breed_router.delete("/{breed_id}/service-rules/{service_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_breed_service_rule(
+    tenant_id: UUID, breed_id: UUID, service_id: UUID,
+    context: TenantContext = Depends(require_module("pets")),
+    _role: TenantContext = Depends(require_roles({"TENANT_ADMIN", "MANAGER"})),
+    _mfa: TenantContext = Depends(require_tenant_admin_mfa()),
+    user: AuthenticatedUser = Depends(get_current_user), client: Client = Depends(get_authenticated_supabase),
+) -> None:
+    existing = execute_query(
+        client.table("breed_service_rules").select("id")
+        .eq("tenant_id", str(context.tenant_id)).eq("breed_id", str(breed_id))
+        .eq("service_id", str(service_id)).limit(1),
+        operation="find_breed_service_rule",
+    )
+    if not existing:
+        raise HTTPException(status_code=404, detail="Breed service rule not found")
+    execute_query(
+        client.table("breed_service_rules").delete()
+        .eq("tenant_id", str(context.tenant_id)).eq("breed_id", str(breed_id))
+        .eq("service_id", str(service_id)),
+        operation="delete_breed_service_rule",
+    )
+    await record_audit_log(
+        tenant_id=context.tenant_id, actor_user_id=user.sub,
+        action="breed_service_rule.delete", resource_type="breed_service_rule",
+        resource_id=UUID(existing[0]["id"]),
+        metadata={"breed_id": str(breed_id), "service_id": str(service_id)},
+    )
 
 
 def _validate_internal_token(token: str | None, settings: Settings) -> None:

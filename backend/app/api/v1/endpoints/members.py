@@ -1,163 +1,147 @@
-"""Tenant-local staff invitations and membership management."""
+"""Tenant staff provisioning and password administration."""
 import asyncio
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from supabase import Client
 
-from app.api.v1.schemas import TenantMemberInvite, TenantMemberUpdate
+from app.api.v1.schemas import MemberPasswordReset, TenantMemberCreate, TenantMemberUpdate
 from app.core.audit import record_audit_log
 from app.core.database import execute_query
 from app.core.supabase import get_service_supabase_client
-from app.security.auth import AuthenticatedUser, TenantContext, get_authenticated_supabase, get_current_user, require_roles, require_tenant_admin_mfa
+from app.security.auth import AuthenticatedUser, TenantContext, get_authenticated_supabase, get_current_user, get_platform_roles
 
 router = APIRouter(prefix="/tenants/{tenant_id}/members", tags=["tenant-members"])
 
+@dataclass(frozen=True)
+class MemberActor:
+    context: TenantContext
+    is_platform_owner: bool
 
-def _user_from_auth_response(response: Any) -> Any:
+
+def get_member_actor(
+    tenant_id: UUID,
+    user: AuthenticatedUser = Depends(get_current_user),
+    client: Client = Depends(get_authenticated_supabase),
+    admin: Client = Depends(get_service_supabase_client),
+) -> MemberActor:
+    if "PLATFORM_OWNER" in get_platform_roles(current_user=user, client=client):
+        if user.aal != "aal2":
+            raise HTTPException(status_code=403, detail="MFA required")
+        tenants = execute_query(admin.table("tenants").select("id,name,vertical_type,enabled_modules,is_active").eq("id", str(tenant_id)).eq("is_active", True).limit(1), operation="resolve_platform_member_tenant")
+        if not tenants:
+            raise HTTPException(status_code=404, detail="Tenant not found")
+        tenant = tenants[0]
+        return MemberActor(TenantContext(tenant_id=tenant_id, name=tenant["name"], vertical_type=tenant["vertical_type"], enabled_modules=tenant.get("enabled_modules") or {}, role="PLATFORM_OWNER"), True)
+    memberships = execute_query(client.table("tenant_memberships").select("role,is_active").eq("tenant_id", str(tenant_id)).eq("user_id", str(user.sub)).eq("is_active", True).limit(1), operation="resolve_member_actor")
+    if not memberships or memberships[0]["role"] not in {"TENANT_ADMIN", "MANAGER"}:
+        raise HTTPException(status_code=403, detail="Insufficient role")
+    role = memberships[0]["role"]
+    if role == "TENANT_ADMIN" and user.aal != "aal2":
+        raise HTTPException(status_code=403, detail="MFA required")
+    tenants = execute_query(client.table("tenants").select("id,name,vertical_type,enabled_modules,is_active").eq("id", str(tenant_id)).eq("is_active", True).limit(1), operation="resolve_member_tenant")
+    if not tenants:
+        raise HTTPException(status_code=403, detail="Tenant access denied")
+    tenant = tenants[0]
+    return MemberActor(TenantContext(tenant_id=tenant_id, name=tenant["name"], vertical_type=tenant["vertical_type"], enabled_modules=tenant.get("enabled_modules") or {}, role=role), False)
+
+
+def _auth_user_id(response: Any) -> UUID:
     user = getattr(response, "user", None)
     if user is None:
         data = getattr(response, "data", None)
         user = getattr(data, "user", None) or data
-    if user is None or getattr(user, "id", None) is None:
-        raise ValueError("Auth provider did not return invited user")
-    return user
+    raw = getattr(user, "id", None) or (user.get("id") if isinstance(user, dict) else None)
+    if raw is None:
+        raise ValueError("Authentication provider returned no user id")
+    return UUID(str(raw))
 
 
-def _get_email(service_client: Client, user_id: str) -> str | None:
-    try:
-        response = service_client.auth.admin.get_user_by_id(user_id)
-        user = getattr(response, "user", None)
-        if user is None:
-            data = getattr(response, "data", None)
-            user = getattr(data, "user", None) or data
-        return getattr(user, "email", None)
-    except Exception:
-        return None
+def _is_platform_user(admin: Client, user_id: UUID) -> bool:
+    return bool(execute_query(admin.table("platform_users").select("user_id").eq("user_id", str(user_id)).eq("is_active", True).limit(1), operation="check_platform_member"))
 
 
-def _ensure_professional(client: Client, context: TenantContext, user_id: str, display_name: str) -> None:
-    existing = execute_query(
-        client.table("professionals").select("id,is_active")
-        .eq("tenant_id", str(context.tenant_id)).eq("user_id", user_id).limit(1),
-        operation="resolve_member_professional",
-    )
-    if existing:
-        execute_query(
-            client.table("professionals").update({"is_active": True})
-            .eq("tenant_id", str(context.tenant_id)).eq("id", existing[0]["id"]),
-            operation="reactivate_member_professional",
-        )
-    else:
-        execute_query(
-            client.table("professionals").insert({
-                "tenant_id": str(context.tenant_id),
-                "user_id": user_id,
-                "display_name": display_name[:160],
-                "is_active": True,
-            }),
-            operation="create_member_professional",
-        )
-
-
-def _set_professional_active(client: Client, tenant_id: UUID, user_id: str, active: bool) -> None:
-    execute_query(
-        client.table("professionals").update({"is_active": active})
-        .eq("tenant_id", str(tenant_id)).eq("user_id", user_id),
-        operation="set_member_professional_status",
-    )
+def _guard_protected_target(admin: Client, tenant_id: UUID, target_id: UUID, *, reset: bool = False, allow_tenant_admin: bool = False) -> dict[str, Any]:
+    rows = execute_query(admin.table("tenant_memberships").select("id,tenant_id,user_id,role,is_active").eq("tenant_id", str(tenant_id)).eq("user_id", str(target_id)).limit(1), operation="resolve_member_security")
+    if not rows:
+        elsewhere = execute_query(admin.table("tenant_memberships").select("tenant_id").eq("user_id", str(target_id)).eq("is_active", True), operation="check_foreign_member_scope")
+        if elsewhere:
+            raise HTTPException(status_code=403, detail="Member belongs to a different tenant")
+        raise HTTPException(status_code=404, detail="Member not found")
+    if (rows[0]["role"] == "TENANT_ADMIN" and not allow_tenant_admin) or _is_platform_user(admin, target_id):
+        raise HTTPException(status_code=403, detail="This account is protected from tenant staff management")
+    if reset:
+        other = execute_query(admin.table("tenant_memberships").select("tenant_id").eq("user_id", str(target_id)).eq("is_active", True), operation="check_member_tenant_scope")
+        if any(str(row["tenant_id"]) != str(tenant_id) for row in other):
+            raise HTTPException(status_code=403, detail="Password reset is limited to accounts belonging only to this tenant")
+    return rows[0]
 
 
 @router.get("")
 def list_members(
     tenant_id: UUID,
-    context: TenantContext = Depends(require_roles({"TENANT_ADMIN"})),
-    _mfa: TenantContext = Depends(require_tenant_admin_mfa()),
+    member_actor: MemberActor = Depends(get_member_actor),
     client: Client = Depends(get_authenticated_supabase),
-    service_client: Client = Depends(get_service_supabase_client),
+    admin: Client = Depends(get_service_supabase_client),
 ) -> list[dict[str, Any]]:
-    memberships = execute_query(
-        client.table("tenant_memberships").select("tenant_id,user_id,role,is_active,created_at")
-        .eq("tenant_id", str(context.tenant_id)).order("created_at"),
-        operation="list_tenant_members",
-    )
-    result: list[dict[str, Any]] = []
-    for member in memberships:
-        user_id = str(member["user_id"])
-        professional = execute_query(
-            client.table("professionals").select("id,display_name,is_active")
-            .eq("tenant_id", str(context.tenant_id)).eq("user_id", user_id).limit(1),
-            operation="list_member_professional",
-        )
-        result.append({
-            **member,
-            "email": _get_email(service_client, user_id),
-            "professional": professional[0] if professional else None,
-        })
+    context = member_actor.context
+    database = admin if member_actor.is_platform_owner else client
+    rows = execute_query(database.table("tenant_memberships").select("tenant_id,user_id,role,is_active,created_at").eq("tenant_id", str(context.tenant_id)).order("created_at"), operation="list_tenant_members")
+    result = []
+    for member in rows:
+        if not member_actor.is_platform_owner and (member["role"] == "TENANT_ADMIN" or _is_platform_user(admin, UUID(str(member["user_id"])) )):
+            continue
+        try:
+            response = admin.auth.admin.get_user_by_id(str(member["user_id"]))
+            auth_user = getattr(response, "user", None) or getattr(getattr(response, "data", None), "user", None)
+            email = getattr(auth_user, "email", None)
+        except Exception:
+            email = None
+        result.append({**member, "email": email})
     return result
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
-async def invite_member(
+async def create_member(
     tenant_id: UUID,
-    payload: TenantMemberInvite,
-    context: TenantContext = Depends(require_roles({"TENANT_ADMIN"})),
-    _mfa: TenantContext = Depends(require_tenant_admin_mfa()),
-    user: AuthenticatedUser = Depends(get_current_user),
+    payload: TenantMemberCreate,
+    member_actor: MemberActor = Depends(get_member_actor),
+    actor: AuthenticatedUser = Depends(get_current_user),
     client: Client = Depends(get_authenticated_supabase),
-    service_client: Client = Depends(get_service_supabase_client),
+    admin: Client = Depends(get_service_supabase_client),
 ) -> dict[str, Any]:
+    context = member_actor.context
     if payload.role == "DRIVER" and context.enabled_modules.get("pickup_delivery") is not True:
         raise HTTPException(status_code=422, detail="Pickup module is not enabled for this tenant")
-
-    invited_user = None
+    if payload.role == "TENANT_ADMIN" and not member_actor.is_platform_owner:
+        raise HTTPException(status_code=403, detail="Only a platform owner may assign tenant administrator role")
+    email = f"{payload.username}@iadeveloper.cloud"
+    created_id: UUID | None = None
     membership_id: UUID | None = None
     try:
-        invite_response = await asyncio.to_thread(service_client.auth.admin.invite_user_by_email, payload.email)
-        invited_user = _user_from_auth_response(invite_response)
-        invited_id = UUID(str(invited_user.id))
-        membership = execute_query(
-            client.table("tenant_memberships").insert({
-                "tenant_id": str(context.tenant_id), "user_id": str(invited_id), "role": payload.role, "is_active": True,
-            }).select("id,tenant_id,user_id,role,is_active,created_at"),
-            operation="invite_tenant_member",
-        )[0]
-        membership_id = UUID(str(membership["id"]))
-        professional = None
+        response = await asyncio.to_thread(admin.auth.admin.create_user, {"email": email, "password": payload.password, "email_confirm": True})
+        created_id = _auth_user_id(response)
+        database = admin if member_actor.is_platform_owner else client
+        membership = execute_query(database.table("tenant_memberships").insert({"tenant_id": str(tenant_id), "user_id": str(created_id), "role": payload.role, "is_active": True}).select("id,tenant_id,user_id,role,is_active,created_at"), operation="create_tenant_member")
+        if not membership:
+            raise RuntimeError("Membership insert returned no record")
+        membership_id = UUID(str(membership[0]["id"]))
         if payload.role == "PROFESSIONAL":
-            _ensure_professional(client, context, str(invited_id), payload.email.split("@", 1)[0])
-            rows = execute_query(
-                client.table("professionals").select("id,display_name,is_active")
-                .eq("tenant_id", str(context.tenant_id)).eq("user_id", str(invited_id)).limit(1),
-                operation="read_invited_professional",
-            )
-            professional = rows[0] if rows else None
-    except HTTPException:
-        raise
+            client.table("professionals").insert({"tenant_id": str(tenant_id), "user_id": str(created_id), "display_name": payload.display_name, "is_active": True}).execute()
     except Exception as exc:
-        if invited_user is not None:
-            invited_id = str(invited_user.id)
+        if created_id:
             try:
-                if membership_id is not None:
-                    await asyncio.to_thread(
-                        lambda: client.table("tenant_memberships").delete()
-                        .eq("tenant_id", str(context.tenant_id)).eq("id", str(membership_id)).execute()
-                    )
-                await asyncio.to_thread(service_client.auth.admin.delete_user, invited_id)
+                await asyncio.to_thread(admin.auth.admin.delete_user, str(created_id))
             except Exception:
                 pass
         code = getattr(exc, "code", None)
-        if code == "23505":
-            raise HTTPException(status_code=409, detail="User is already a member of this tenant") from None
-        raise HTTPException(status_code=409, detail="The invitation could not be completed") from None
-
-    await record_audit_log(
-        tenant_id=context.tenant_id, actor_user_id=user.sub, action="tenant_member.invite",
-        resource_type="tenant_membership", resource_id=membership_id,
-        metadata={"role": payload.role},
-    )
-    return {**membership, "email": payload.email, "professional": professional}
+        if code == "23505" or "already been registered" in str(exc).lower() or code == "email_exists":
+            raise HTTPException(status_code=409, detail=f"Esse usuário já existe. Tente {payload.username}.{context.tenant_id.hex[:6]}@iadeveloper.cloud.") from None
+        raise HTTPException(status_code=503, detail="Não foi possível criar o usuário da equipe") from None
+    await record_audit_log(tenant_id=tenant_id, actor_user_id=actor.sub, action="tenant_member.create", resource_type="tenant_membership", resource_id=membership_id, metadata={"role": payload.role})
+    return {**membership[0], "email": email}
 
 
 @router.patch("/{member_user_id}")
@@ -165,52 +149,39 @@ async def update_member(
     tenant_id: UUID,
     member_user_id: UUID,
     payload: TenantMemberUpdate,
-    context: TenantContext = Depends(require_roles({"TENANT_ADMIN"})),
-    _mfa: TenantContext = Depends(require_tenant_admin_mfa()),
-    user: AuthenticatedUser = Depends(get_current_user),
+    member_actor: MemberActor = Depends(get_member_actor),
+    actor: AuthenticatedUser = Depends(get_current_user),
     client: Client = Depends(get_authenticated_supabase),
-    service_client: Client = Depends(get_service_supabase_client),
+    admin: Client = Depends(get_service_supabase_client),
 ) -> dict[str, Any]:
-    current_rows = execute_query(
-        client.table("tenant_memberships").select("id,user_id,role,is_active")
-        .eq("tenant_id", str(context.tenant_id)).eq("user_id", str(member_user_id)).limit(1),
-        operation="resolve_tenant_member",
-    )
-    if not current_rows:
-        raise HTTPException(status_code=404, detail="Member not found")
-    current = current_rows[0]
+    context = member_actor.context
+    current = _guard_protected_target(admin, tenant_id, member_user_id, allow_tenant_admin=member_actor.is_platform_owner)
     changes = payload.model_dump(exclude_unset=True)
-    next_role = changes.get("role", current["role"])
-    next_active = changes.get("is_active", current["is_active"])
-    if next_role == "DRIVER" and context.enabled_modules.get("pickup_delivery") is not True:
+    if changes.get("role") == "TENANT_ADMIN" and not member_actor.is_platform_owner:
+        raise HTTPException(status_code=403, detail="Tenant administrators cannot be assigned through tenant staff management")
+    if changes.get("role") == "DRIVER" and context.enabled_modules.get("pickup_delivery") is not True:
         raise HTTPException(status_code=422, detail="Pickup module is not enabled for this tenant")
-
-    if current["role"] == "TENANT_ADMIN" and current["is_active"] and (next_role != "TENANT_ADMIN" or next_active is False):
-        active_admins = execute_query(
-            client.table("tenant_memberships").select("user_id")
-            .eq("tenant_id", str(context.tenant_id)).eq("role", "TENANT_ADMIN").eq("is_active", True),
-            operation="count_active_tenant_admins",
-        )
-        if len(active_admins) <= 1:
-            raise HTTPException(status_code=409, detail="The last active tenant administrator cannot be removed")
-
-    result = execute_query(
-        client.table("tenant_memberships").update(changes)
-        .eq("tenant_id", str(context.tenant_id)).eq("user_id", str(member_user_id))
-        .select("id,tenant_id,user_id,role,is_active,created_at"),
-        operation="update_tenant_member",
-    )
-    if not result:
+    database = admin if member_actor.is_platform_owner else client
+    rows = execute_query(database.table("tenant_memberships").update(changes).eq("tenant_id", str(tenant_id)).eq("user_id", str(member_user_id)).select("id,tenant_id,user_id,role,is_active,created_at"), operation="update_tenant_member")
+    if not rows:
         raise HTTPException(status_code=404, detail="Member not found")
+    await record_audit_log(tenant_id=tenant_id, actor_user_id=actor.sub, action="tenant_member.update", resource_type="tenant_membership", resource_id=UUID(str(rows[0]["id"])), metadata={"changed_fields": sorted(changes), "previous_role": current["role"], "role": rows[0]["role"], "is_active": rows[0]["is_active"]})
+    return rows[0]
 
-    if current["role"] == "PROFESSIONAL" and (next_role != "PROFESSIONAL" or next_active is False):
-        _set_professional_active(client, context.tenant_id, str(member_user_id), False)
-    elif next_role == "PROFESSIONAL" and next_active is True:
-        _ensure_professional(client, context, str(member_user_id), _get_email(service_client, str(member_user_id)) or "Profissional")
 
-    await record_audit_log(
-        tenant_id=context.tenant_id, actor_user_id=user.sub, action="tenant_member.update",
-        resource_type="tenant_membership", resource_id=UUID(str(result[0]["id"])),
-        metadata={"changed_fields": sorted(changes)},
-    )
-    return {**result[0], "email": _get_email(service_client, str(member_user_id))}
+@router.post("/{member_user_id}/reset-password", status_code=status.HTTP_204_NO_CONTENT)
+async def reset_member_password(
+    tenant_id: UUID,
+    member_user_id: UUID,
+    payload: MemberPasswordReset,
+    member_actor: MemberActor = Depends(get_member_actor),
+    actor: AuthenticatedUser = Depends(get_current_user),
+    admin: Client = Depends(get_service_supabase_client),
+) -> None:
+    context = member_actor.context
+    _guard_protected_target(admin, tenant_id, member_user_id, reset=True, allow_tenant_admin=member_actor.is_platform_owner)
+    try:
+        await asyncio.to_thread(admin.auth.admin.update_user_by_id, str(member_user_id), {"password": payload.password})
+    except Exception:
+        raise HTTPException(status_code=503, detail="Não foi possível redefinir a senha") from None
+    await record_audit_log(tenant_id=tenant_id, actor_user_id=actor.sub, action="MEMBER_PASSWORD_RESET", resource_type="tenant_membership", resource_id=member_user_id, metadata={"member_tenant_id": str(context.tenant_id)})

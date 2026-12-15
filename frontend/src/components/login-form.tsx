@@ -18,6 +18,7 @@ export function LoginForm() {
   const [manualSecret, setManualSecret] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  function postLoginPath() { return typeof window !== "undefined" && window.location.hostname === "app.iadeveloper.cloud" ? "/platform/tenants" : "/dashboard"; }
 
   async function preparePortal() {
     const client = createClient();
@@ -48,7 +49,7 @@ export function LoginForm() {
         return;
       }
     }
-    router.replace("/dashboard");
+    router.replace(postLoginPath());
     router.refresh();
   }
 
@@ -93,7 +94,7 @@ export function LoginForm() {
       setBusy(false);
       return;
     }
-    router.replace("/dashboard");
+    router.replace(postLoginPath());
     router.refresh();
   }
 
@@ -102,7 +103,7 @@ export function LoginForm() {
   return <>
     <div className="mb-8"><p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">Portal do estabelecimento</p><h2 className="mt-3 text-3xl font-semibold tracking-tight text-slate-900">{step === "credentials" ? "Boas-vindas" : step === "challenge" ? "Confirme sua identidade" : "Configure seu MFA"}</h2><p className="mt-2 text-sm leading-6 text-slate-500">{step === "credentials" ? "Entre para acompanhar a rotina do seu estabelecimento." : step === "challenge" ? "Digite o código atual do seu aplicativo autenticador." : "Administradores precisam de TOTP para acessar operações protegidas."}</p></div>
     {step === "credentials" ? <form onSubmit={handleCredentials} className="space-y-5">
-      <label className="block text-sm font-medium text-slate-700">E-mail<input className={inputClass} type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="voce@petshop.com.br" /></label>
+      <label className="block text-sm font-medium text-slate-700">E-mail<input className={inputClass} type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="usuario@iadeveloper.cloud" /></label>
       <label className="block text-sm font-medium text-slate-700">Senha<input className={inputClass} type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Sua senha" /></label>
       {error && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</p>}
       <button disabled={busy} className="w-full rounded-xl bg-blue-800 px-4 py-3.5 text-sm font-semibold text-white transition hover:bg-blue-900 disabled:cursor-wait disabled:opacity-60">{busy ? "Verificando acesso..." : "Entrar no portal"}</button>

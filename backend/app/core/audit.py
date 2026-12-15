@@ -22,11 +22,11 @@ def _normalize_audit_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]
 
 async def record_audit_log(
     *,
-    tenant_id: UUID,
+    tenant_id: UUID | None,
     actor_user_id: UUID,
     action: str,
     resource_type: str,
-    resource_id: UUID,
+    resource_id: UUID | str | None,
     metadata: dict[str, Any] | None = None,
 ) -> None:
     """Write minimal audit metadata via service_role; use this client only for audit_logs."""
@@ -35,12 +35,12 @@ async def record_audit_log(
     safe_metadata = _normalize_audit_metadata(metadata)
 
     row = {
-        "tenant_id": str(tenant_id),
+        "tenant_id": str(tenant_id) if tenant_id else None,
         "actor_user_id": str(actor_user_id),
         "actor_type": "USER",
         "action": action,
         "resource_type": resource_type,
-        "resource_id": str(resource_id),
+        "resource_id": str(resource_id) if resource_id else None,
         "metadata": safe_metadata,
     }
 

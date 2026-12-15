@@ -14,14 +14,16 @@ const navItems: NavItem[] = [
   { href: "/agenda", label: "Agenda", symbol: "▦", roles: ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "PROFESSIONAL"] },
   { href: "/clientes", label: "Clientes e pets", symbol: "♧", roles: ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "PROFESSIONAL"] },
   { href: "/whatsapp", label: "WhatsApp", symbol: "◉", roles: ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST"] },
-  { href: "/instagram", label: "Instagram", symbol: "◎", roles: ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST"], module: "instagram" },
+  { href: "/instagram", label: "Instagram", symbol: "◎", roles: ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST"] },
   { href: "/leva-e-traz", label: "Leva e traz", symbol: "↗", roles: ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "DRIVER"], module: "pickup_delivery" },
   { href: "/servicos", label: "Serviços", symbol: "✳", roles: ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "PROFESSIONAL"] },
   { href: "/racas", label: "Guia de raças", symbol: "♧", roles: ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "PROFESSIONAL"], module: "pets" },
   { href: "/conhecimento", label: "Conhecimento IA", symbol: "◇", roles: ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST"] },
   { href: "/configuracoes", label: "Configurações", symbol: "⚙", roles: ["TENANT_ADMIN", "MANAGER"] },
-  { href: "/equipe", label: "Equipe", symbol: "♙", roles: ["TENANT_ADMIN"] },
+  { href: "/equipe", label: "Equipe", symbol: "♙", roles: ["TENANT_ADMIN", "MANAGER"] },
 ];
+
+const sidebarLinkBase = "flex items-center gap-3 rounded-xl px-3 py-3 text-[13px] font-medium transition";
 
 export function PortalShell({ children }: Props) {
   const pathname = usePathname();
@@ -64,6 +66,7 @@ export function PortalShell({ children }: Props) {
   useEffect(() => {
     const dark = window.localStorage.getItem("zuxoia.theme") === "dark";
     document.documentElement.classList.toggle("dark", dark);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setDarkMode(dark);
   }, []);
 
@@ -101,39 +104,38 @@ export function PortalShell({ children }: Props) {
     <PortalContext.Provider value={{ me, tenant, userEmail, refresh }}>
       <div className="min-h-screen bg-[#f6f8fc] text-slate-900">
         {mobileOpen && <button aria-label="Fechar menu" className="fixed inset-0 z-30 bg-slate-950/35 lg:hidden" onClick={() => setMobileOpen(false)} />}
-        <aside className={`fixed inset-y-0 left-0 z-40 flex w-[264px] flex-col border-r border-slate-200 bg-white transition-transform lg:translate-x-0 ${mobileOpen ? "translate-x-0" : "-translate-x-full"}`}>
-          <div className="flex h-[76px] items-center gap-3 border-b border-slate-100 px-6">
-            <div className="grid size-10 place-items-center rounded-xl bg-blue-700 text-xl font-bold text-white">Z</div>
-            <p className="text-base font-bold tracking-tight">Zuxo<span className="text-blue-700">IA</span></p>
+        <aside className={`portal-sidebar fixed inset-y-0 left-0 z-40 flex w-[264px] flex-col transition-transform lg:translate-x-0 ${mobileOpen ? "translate-x-0" : "-translate-x-full"}`}>
+          <div className="flex h-[76px] items-center gap-3 border-b border-white/10 px-6">
+            <div className="grid size-10 place-items-center rounded-xl bg-[#f8fafc] text-xl font-bold text-[#0d254c]">Z</div>
+            <p className="text-base font-bold tracking-tight text-white">Zuxo<span className="text-[#93c5fd]">IA</span></p>
           </div>
           <div className="px-4 pt-6">
-            <p className="mb-3 px-3 text-[10px] font-bold uppercase tracking-[.17em] text-slate-400">Espaço de trabalho</p>
+            <p className="mb-3 px-3 text-[10px] font-bold uppercase tracking-[.17em] text-[#9db3d4]">Espaço de trabalho</p>
             {me && me.tenant_memberships.length > 0 ? (
-              <select aria-label="Selecionar estabelecimento" className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm font-semibold outline-none focus:border-blue-600" value={tenant?.tenant_id ?? ""} onChange={(event) => changeTenant(event.target.value)}>
+              <select aria-label="Selecionar estabelecimento" className="w-full rounded-xl border border-white/15 px-3 py-3 text-sm font-semibold outline-none transition focus:border-[#93c5fd]/70" value={tenant?.tenant_id ?? ""} onChange={(event) => changeTenant(event.target.value)}>
                 {me.tenant_memberships.map((item) => <option key={item.tenant_id} value={item.tenant_id}>{item.tenant_name}</option>)}
               </select>
-            ) : <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-500">Nenhum estabelecimento vinculado.</div>}
+            ) : <div className="rounded-xl border border-white/10 bg-white/5 p-3 text-xs text-[#b9c9e2]">Nenhum estabelecimento vinculado.</div>}
           </div>
-          <nav aria-label="Navegação principal" className="mt-7 flex-1 space-y-1 px-3">
-            <p className="mb-3 px-3 text-[10px] font-bold uppercase tracking-[.17em] text-slate-400">Menu principal</p>
+          <nav aria-label="Navegação principal" className="mt-7 flex-1 space-y-1 overflow-y-auto px-3 pb-4">
+            <p className="mb-3 px-3 text-[10px] font-bold uppercase tracking-[.17em] text-[#9db3d4]">Menu principal</p>
             {visibleItems.map((item) => {
               const active = pathname === item.href || (item.href !== "/dashboard" && pathname.startsWith(`${item.href}/`));
-              return <Link key={item.href} href={item.href} onClick={() => setMobileOpen(false)} className={`flex items-center gap-3 rounded-xl px-3 py-3 text-[13px] font-medium transition ${active ? "bg-blue-50 text-blue-800" : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"}`}>
-                <span className={`grid size-7 place-items-center rounded-lg text-base ${active ? "bg-blue-100" : "text-slate-400"}`}>{item.symbol}</span>{item.href === "/clientes" && (tenant?.vertical_type !== "PETSHOP" || tenant.enabled_modules.pets !== true) ? "Clientes" : item.label}
+              return <Link key={item.href} href={item.href} onClick={() => setMobileOpen(false)} className={`${sidebarLinkBase} ${active ? "bg-[#1d4ed8]/45 text-white" : "text-[#c7d6ec] hover:bg-white/10 hover:text-white"}`}>
+                <span className={`grid size-7 place-items-center rounded-lg text-base ${active ? "bg-[#2563eb] text-white" : "text-[#9db3d4]"}`}>{item.symbol}</span>{item.href === "/clientes" && (tenant?.vertical_type !== "PETSHOP" || tenant.enabled_modules.pets !== true) ? "Clientes" : item.label}
                 {item.href === "/whatsapp" && <span className="ml-auto size-2 rounded-full bg-amber-400" title="Conversas podem precisar de atenção" />}
               </Link>;
             })}
-            {me?.platform_roles.includes("PLATFORM_OWNER") && <Link href="/platform/tenants" className="mt-4 flex items-center gap-3 rounded-xl border border-blue-100 bg-blue-50 px-3 py-3 text-[13px] font-semibold text-blue-800"><span className="grid size-7 place-items-center rounded-lg bg-blue-100">⌘</span>Admin da plataforma</Link>}
           </nav>
-          <div className="m-4 rounded-2xl bg-[#f3f7f4] p-4">
-            <p className="text-xs font-semibold text-slate-800">ZuxoIA</p>
-            <p className="mt-1 text-[11px] leading-5 text-slate-500">Agenda, clientes e conversas em um só lugar.</p>
+          <div className="mx-4 mb-4 rounded-2xl border border-white/10 bg-white/[0.06] p-4">
+            <p className="text-xs font-semibold text-white">ZuxoIA</p>
+            <p className="mt-1 text-[11px] leading-5 text-[#a9bcd8]">Agenda, clientes e conversas em um só lugar.</p>
           </div>
-          <div className="border-t border-slate-100 p-4">
-            <button onClick={() => void signOut()} className="flex w-full items-center gap-3 rounded-xl p-2 text-left hover:bg-slate-50">
-              <span className="grid size-9 place-items-center rounded-full bg-blue-100 text-xs font-bold text-blue-800">{initials}</span>
-              <span className="min-w-0 flex-1"><span className="block truncate text-xs font-semibold">{userEmail || "Conta autenticada"}</span><span className="block text-[11px] text-slate-500">{tenant?.role?.replaceAll("_", " ") ?? "Portal"}</span></span>
-              <span className="text-slate-400">↪</span>
+          <div className="border-t border-white/10 p-4">
+            <button onClick={() => void signOut()} className="flex w-full items-center gap-3 rounded-xl p-2 text-left transition hover:bg-white/10">
+              <span className="grid size-9 place-items-center rounded-full bg-[#f8fafc] text-xs font-bold text-[#0d254c]">{initials}</span>
+              <span className="min-w-0 flex-1"><span className="block truncate text-xs font-semibold text-white">{userEmail || "Conta autenticada"}</span><span className="block text-[11px] text-[#9db3d4]">{tenant?.role?.replaceAll("_", " ") ?? "Portal"}</span></span>
+              <span className="text-[#9db3d4]">↪</span>
             </button>
           </div>
         </aside>

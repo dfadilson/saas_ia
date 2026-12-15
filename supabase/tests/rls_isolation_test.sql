@@ -10,8 +10,16 @@ VALUES
   ('a0000000-0000-4000-8000-000000000001', 'authenticated', 'authenticated', 'rls-a@example.invalid', '', now(), '{}'::jsonb, '{}'::jsonb, now(), now()),
   ('b0000000-0000-4000-8000-000000000001', 'authenticated', 'authenticated', 'rls-b@example.invalid', '', now(), '{}'::jsonb, '{}'::jsonb, now(), now()),
   ('a0000000-0000-4000-8000-000000000002', 'authenticated', 'authenticated', 'driver-a@example.invalid', '', now(), '{}'::jsonb, '{}'::jsonb, now(), now()),
-  ('b0000000-0000-4000-8000-000000000002', 'authenticated', 'authenticated', 'driver-b@example.invalid', '', now(), '{}'::jsonb, '{}'::jsonb, now(), now())
+  ('b0000000-0000-4000-8000-000000000002', 'authenticated', 'authenticated', 'driver-b@example.invalid', '', now(), '{}'::jsonb, '{}'::jsonb, now(), now()),
+  ('c0000000-0000-4000-8000-000000000001', 'authenticated', 'authenticated', 'platform-owner@example.invalid', '', now(), '{}'::jsonb, '{}'::jsonb, now(), now())
 ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO public.platform_users (user_id, role, is_active)
+VALUES ('c0000000-0000-4000-8000-000000000001', 'PLATFORM_OWNER', TRUE)
+ON CONFLICT (user_id) DO NOTHING;
+
+INSERT INTO public.platform_leads (id, contact_name, business_name, email, phone_e164, city_state, establishment_type, employee_count)
+VALUES ('cc000000-0000-4000-8000-000000000001', 'Lead Sintético', 'Negócio Sintético', 'lead@example.invalid', '+5511999990000', 'São Paulo/SP', 'PETSHOP', '1');
 
 INSERT INTO public.tenants (id, name, slug)
 VALUES
@@ -170,7 +178,7 @@ DECLARE
 BEGIN
   SELECT vertical_type, enabled_modules INTO v_vertical, v_modules
   FROM public.tenants WHERE id = 'a1000000-0000-4000-8000-000000000001';
-  IF v_vertical <> 'PETSHOP' OR v_modules <> '{"pets": true, "pickup_delivery": true}'::jsonb THEN
+  IF v_vertical <> 'PETSHOP' OR v_modules <> '{"pets": true, "pickup_delivery": true, "instagram": false}'::jsonb THEN
     RAISE EXCEPTION 'Tenant modular defaults do not match the MVP defaults';
   END IF;
   SELECT is_nullable INTO v_pet_nullable
@@ -194,6 +202,11 @@ BEGIN
   IF v_count <> 1 THEN RAISE EXCEPTION 'Tenant A should read its own customer'; END IF;
   SELECT count(*) INTO v_count FROM public.customers WHERE tenant_id = 'b1000000-0000-4000-8000-000000000001';
   IF v_count <> 0 THEN RAISE EXCEPTION 'Tenant A must not read tenant B customer'; END IF;
+  SELECT count(*) INTO v_count FROM public.platform_leads;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'Tenant users must not read platform leads'; END IF;
+  UPDATE public.platform_leads SET status = 'DISMISSED' WHERE id = 'cc000000-0000-4000-8000-000000000001';
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'Tenant users must not update platform leads'; END IF;
 
   SELECT count(*) INTO v_count FROM public.service_variants WHERE tenant_id = 'a1000000-0000-4000-8000-000000000001';
   IF v_count <> 1 THEN RAISE EXCEPTION 'Tenant A should read its own service variant'; END IF;
@@ -283,6 +296,20 @@ $$;
 
 RESET ROLE;
 SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claims', '{"sub":"c0000000-0000-4000-8000-000000000001","role":"authenticated","aal":"aal2"}', TRUE);
+SELECT set_config('request.jwt.claim.sub', 'c0000000-0000-4000-8000-000000000001', TRUE);
+DO $$
+DECLARE v_count INTEGER;
+BEGIN
+  SELECT count(*) INTO v_count FROM public.platform_leads WHERE id = 'cc000000-0000-4000-8000-000000000001';
+  IF v_count <> 1 THEN RAISE EXCEPTION 'AAL2 platform owner should read platform leads'; END IF;
+  UPDATE public.platform_leads SET status = 'CONTACTED' WHERE id = 'cc000000-0000-4000-8000-000000000001';
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  IF v_count <> 1 THEN RAISE EXCEPTION 'AAL2 platform owner should update lead status'; END IF;
+END;
+$$;
+RESET ROLE;
+SET LOCAL ROLE authenticated;
 SELECT set_config('request.jwt.claims', '{"sub":"a0000000-0000-4000-8000-000000000002","role":"authenticated"}', TRUE);
 SELECT set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000002', TRUE);
 
@@ -344,6 +371,11 @@ SELECT set_config('request.jwt.claim.sub', 'a0000000-0000-4000-8000-000000000001
 INSERT INTO public.service_variants (tenant_id, service_id, pet_size, price, duration_minutes)
 VALUES ('a1000000-0000-4000-8000-000000000001', 'a5000000-0000-4000-8000-000000000001', 'GIANT', 95.00, 120);
 RESET ROLE;
+-- Promote the second member before demoting the first so the last-active-admin
+-- guard never observes a tenant without an active administrator.
+UPDATE public.tenant_memberships SET role = 'TENANT_ADMIN'
+WHERE tenant_id = 'a1000000-0000-4000-8000-000000000001'
+  AND user_id = 'a0000000-0000-4000-8000-000000000002';
 UPDATE public.tenant_memberships SET role = 'RECEPTIONIST'
 WHERE tenant_id = 'a1000000-0000-4000-8000-000000000001'
   AND user_id = 'a0000000-0000-4000-8000-000000000001';

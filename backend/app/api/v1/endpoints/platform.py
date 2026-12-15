@@ -77,7 +77,12 @@ async def create_platform_tenant(
     modules = _validate_modules(payload.vertical_type, payload.enabled_modules)
     invited_id: UUID | None = None
     try:
-        invite = await asyncio.to_thread(service_client.auth.admin.invite_user_by_email, payload.owner_email)
+        owner_email = f"{payload.owner_username}@iadeveloper.cloud"
+        invite = await asyncio.to_thread(service_client.auth.admin.create_user, {
+            "email": owner_email,
+            "password": payload.owner_password,
+            "email_confirm": True,
+        })
         invited_id = _user_id_from_response(invite)
         result = await asyncio.to_thread(
             lambda: client.rpc(
@@ -104,6 +109,8 @@ async def create_platform_tenant(
         code = getattr(exc, "code", None)
         if code == "23505":
             raise HTTPException(status_code=409, detail="Tenant slug is already in use") from None
+        if "already been registered" in str(exc).lower() or getattr(exc, "code", None) == "email_exists":
+            raise HTTPException(status_code=409, detail=f"Esse usuário já existe. Use outro identificador, como {payload.owner_username}.{payload.slug}@iadeveloper.cloud.") from None
         raise HTTPException(status_code=503, detail="Tenant could not be created") from None
 
     await record_audit_log(
@@ -114,6 +121,17 @@ async def create_platform_tenant(
         resource_id=tenant_id,
         metadata={"vertical_type": payload.vertical_type, "modules": modules},
     )
+    member_rows = execute_query(
+        client.table("tenant_memberships").select("id")
+        .eq("tenant_id", str(tenant_id)).eq("user_id", str(invited_id)).limit(1),
+        operation="read_created_tenant_owner_membership",
+    )
+    if member_rows:
+        await record_audit_log(
+            tenant_id=tenant_id, actor_user_id=user.sub, action="tenant_member.create",
+            resource_type="tenant_membership", resource_id=UUID(str(member_rows[0]["id"])),
+            metadata={"role": "TENANT_ADMIN", "created_by_platform_owner": True},
+        )
     return {
         "id": str(tenant_id),
         "name": payload.name.strip(),
@@ -121,4 +139,5 @@ async def create_platform_tenant(
         "vertical_type": payload.vertical_type,
         "enabled_modules": modules,
         "owner_user_id": str(invited_id),
+        "owner_email": owner_email,
     }

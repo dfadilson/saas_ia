@@ -21,6 +21,8 @@ export type TenantMember = {
   professional?: { id: string; display_name: string; is_active: boolean } | null;
 };
 export type PlatformTenant = { id: string; name: string; slug: string; vertical_type: "PETSHOP" | "BARBEARIA"; enabled_modules: Record<string, boolean>; is_active: boolean; created_at: string };
+export type PlatformLead = { id: string; contact_name: string; business_name: string; email: string; phone_e164: string; city_state: string; establishment_type: string; employee_count: string; interests: string[]; notes: string | null; status: "NEW" | "CONTACTED" | "QUALIFIED" | "DISMISSED"; created_at: string };
+export type PlatformMonitoring = { api_status: string; database: { connected: boolean; latency_ms: number | null }; active_tenants: number | null; whatsapp_channels: number | null; pending_leads: number | null; app_env?: string };
 
 export type Me = { user_id: string; platform_roles: string[]; tenant_memberships: TenantMembership[] };
 export type Service = { id: string; tenant_id: string; name: string; description: string | null; duration_minutes: number; price_cents: number; is_active: boolean; variants?: ServiceVariant[] };
@@ -52,21 +54,21 @@ function redirectToLogin() {
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const supabase = createClient();
-  const { data } = await supabase.auth.getSession();
-  const token = data.session?.access_token;
-  if (!token) {
-    redirectToLogin();
-    throw new ApiError(401, "Sua sessão expirou. Entre novamente.");
-  }
-
-  const response = await fetch(`${apiPrefix}${path}`, {
-    ...init,
-    cache: "no-store",
-    headers: { Authorization: `Bearer ${token}`, ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },
+  let refreshedAlready = false;
+  let token = (await supabase.auth.getSession()).data.session?.access_token;
+  if (!token) { refreshedAlready = true; token = (await supabase.auth.refreshSession()).data.session?.access_token; }
+  const send = (accessToken: string) => fetch(`${apiPrefix}${path}`, {
+    ...init, cache: "no-store",
+    headers: { Authorization: `Bearer ${accessToken}`, ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },
   });
-  if (response.status === 401) {
-    await supabase.auth.signOut();
-    redirectToLogin();
+  let response = token ? await send(token) : null;
+  if ((!response || response.status === 401) && !refreshedAlready) {
+    refreshedAlready = true;
+    const refreshed = await supabase.auth.refreshSession();
+    if (refreshed.data.session?.access_token) response = await send(refreshed.data.session.access_token);
+  }
+  if (!response || response.status === 401) {
+    await supabase.auth.signOut(); redirectToLogin();
     throw new ApiError(401, "Sua sessão expirou. Entre novamente.");
   }
   if (!response.ok) {
@@ -88,11 +90,16 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 const tenantPath = (tenantId: string, resource: string) => `/tenants/${encodeURIComponent(tenantId)}/${resource}`;
 
 export const api = {
+  publicLead: (payload: Record<string, unknown>) => fetch(`${apiPrefix}/public/leads`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }).then(async (response) => { if (!response.ok) throw new ApiError(response.status, response.status === 429 ? "Muitas solicitações. Aguarde alguns minutos." : "Não foi possível enviar seus dados."); return response.json(); }),
   me: () => request<Me>("/me"),
   platformTenants: () => request<PlatformTenant[]>("/platform/tenants"),
   createPlatformTenant: (payload: Record<string, unknown>) => request<Record<string, unknown>>("/platform/tenants", { method: "POST", body: JSON.stringify(payload) }),
+  platformLeads: () => request<PlatformLead[]>("/platform/leads"),
+  updatePlatformLead: (leadId: string, status: PlatformLead["status"]) => request<PlatformLead>(`/platform/leads/${encodeURIComponent(leadId)}`, { method: "PATCH", body: JSON.stringify({ status }) }),
+  platformMonitoring: () => request<PlatformMonitoring>("/platform/monitoring"),
   members: (tenantId: string) => request<TenantMember[]>(tenantPath(tenantId, "members")),
-  inviteMember: (tenantId: string, email: string, role: TenantMember["role"]) => request<TenantMember>(tenantPath(tenantId, "members"), { method: "POST", body: JSON.stringify({ email, role }) }),
+  createMember: (tenantId: string, payload: { username: string; password: string; display_name: string; role: TenantMember["role"] }) => request<TenantMember>(tenantPath(tenantId, "members"), { method: "POST", body: JSON.stringify(payload) }),
+  resetMemberPassword: (tenantId: string, userId: string, password: string) => request<void>(`${tenantPath(tenantId, `members/${encodeURIComponent(userId)}/reset-password`)}`, { method: "POST", body: JSON.stringify({ password }) }),
   updateMember: (tenantId: string, userId: string, patch: Partial<Pick<TenantMember, "role" | "is_active">>) => request<TenantMember>(`${tenantPath(tenantId, "members")}/${encodeURIComponent(userId)}`, { method: "PATCH", body: JSON.stringify(patch) }),
   appointments: (tenantId: string, date: string) => request<Appointment[]>(`${tenantPath(tenantId, "appointments")}?date=${encodeURIComponent(date)}`),
   updateAppointmentStatus: (tenantId: string, appointmentId: string, status: string) => request<Record<string, string>>(`${tenantPath(tenantId, `appointments/${encodeURIComponent(appointmentId)}/status`)}`, { method: "PATCH", body: JSON.stringify({ status }) }),
@@ -109,7 +116,9 @@ export const api = {
   createBreed: (tenantId: string, payload: Record<string, unknown>) => request<TenantBreed>(tenantPath(tenantId, "breeds"), { method: "POST", body: JSON.stringify(payload) }),
   updateBreed: (tenantId: string, breedId: string, payload: Record<string, unknown>) => request<TenantBreed>(`${tenantPath(tenantId, `breeds/${encodeURIComponent(breedId)}`)}`, { method: "PATCH", body: JSON.stringify(payload) }),
   breedRules: (tenantId: string, breedId: string) => request<BreedServiceRule[]>(tenantPath(tenantId, `breeds/${encodeURIComponent(breedId)}/service-rules`)),
+  breedServiceRules: (tenantId: string, serviceId: string) => request<BreedServiceRule[]>(`${tenantPath(tenantId, "breeds/service-rules")}?service_id=${encodeURIComponent(serviceId)}`),
   upsertBreedRule: (tenantId: string, breedId: string, payload: Record<string, unknown>) => request<BreedServiceRule>(`${tenantPath(tenantId, `breeds/${encodeURIComponent(breedId)}/service-rules`)}`, { method: "PUT", body: JSON.stringify(payload) }),
+  deleteBreedRule: (tenantId: string, breedId: string, serviceId: string) => request<void>(`${tenantPath(tenantId, `breeds/${encodeURIComponent(breedId)}/service-rules/${encodeURIComponent(serviceId)}`)}`, { method: "DELETE" }),
   customers: (tenantId: string) => request<Customer[]>(tenantPath(tenantId, "customers")),
   createCustomer: (tenantId: string, payload: Record<string, unknown>) => request<Customer>(tenantPath(tenantId, "customers"), { method: "POST", body: JSON.stringify(payload) }),
   pets: (tenantId: string) => request<Pet[]>(tenantPath(tenantId, "pets")),

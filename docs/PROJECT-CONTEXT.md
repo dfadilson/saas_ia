@@ -88,11 +88,33 @@ Os horários semanais são armazenados por tenant e interpretados no fuso horár
 
 O leva e traz permanece um registro de transporte separado da agenda profissional. A retirada é planejada 20 minutos antes do início do atendimento e a entrega 20 minutos após o término; esses eventos não ocupam a capacidade dos profissionais.
 
-O `PLATFORM_OWNER` cria tenants e convida o primeiro `TENANT_ADMIN` com MFA AAL2. O `TENANT_ADMIN` administra membros apenas no tenant próprio e só pode atribuir papéis locais. A marca atual do portal é ZuxoIA; o tom azul ainda é aproximado até haver a referência de cor oficial.
+O `PLATFORM_OWNER` cria tenants e provisiona o primeiro `TENANT_ADMIN` com MFA AAL2. O `TENANT_ADMIN` administra membros apenas no tenant próprio e só pode atribuir papéis locais. A marca atual do portal é ZuxoIA; o tom azul ainda é aproximado até haver a referência de cor oficial.
+
+### Domínios, vitrine e administração
+
+A implantação Next.js compartilha um contêiner e separa a apresentação por host: `zuxoia.iadeveloper.cloud` serve a vitrine pública; `clientes.iadeveloper.cloud` (com os aliases transitórios `cliente` e `portal`) serve login e operação do tenant; `app.iadeveloper.cloud` serve a área global de `PLATFORM_OWNER`. O proxy Next filtra rotas por host para navegação; a autorização efetiva continua no FastAPI e no RLS. Em desenvolvimento local os hosts não restringem as rotas.
+
+A vitrine coleta leads comerciais em `platform_leads` sob RLS, com limite de até cinco envios por IP em 15 minutos. O banco guarda somente um fingerprint HMAC do IP; webhook externo é opcional e não impede a persistência quando indisponível. Dados comerciais devem ter retenção, acesso e aviso de privacidade definidos antes de operação em escala.
+
+Contas de equipe são provisionadas diretamente no Supabase Auth com login no domínio `@iadeveloper.cloud` e senha inicial entregue fora do sistema. Gerentes e administradores podem gerir papéis locais e redefinir senhas de funcionários do próprio tenant; `TENANT_ADMIN` e usuários de plataforma ficam ocultos/protegidos contra gestão tenant-local. Senhas nunca entram em auditoria ou logs. Os painéis globais de leads e monitoramento exigem `PLATFORM_OWNER` com AAL2.
 
 ### Catálogo de serviços e raças
 
 Serviços mantêm preço e duração base em centavos para retrocompatibilidade. `service_variants` permite preço decimal e duração por porte; regras opcionais por raça substituem preço e duração individualmente. O fallback é variante do porte, variante `ALL` e, por fim, valor base. A cotação do backend também determina a duração usada na disponibilidade e no agendamento. O guia `tenant_breeds` é isolado por estabelecimento; nomes, portes e pelagens iniciais são sugestões editáveis, não orientação veterinária. `pets.breed_id` é opcional e a coluna de raça textual existente permanece para compatibilidade.
+
+### Etapa B — identidade visual e experiência do portal
+
+O tema escuro usa base grafite neutra: fundo `#121316`, superfícies/cards `#1A1C20`, superfícies elevadas e campos `#22252B`, bordas `#2C303A`, texto principal `#F3F4F6` e secundário `#9CA3AF`. A barra lateral do portal permanece no azul profundo `#0D254C`/`#091A36`, com destaque ativo em azul `#1D4ED8`/`#2563EB` translúcido e texto claro, tanto no tema claro quanto no escuro.
+
+A tela de login é neutra para qualquer segmento, sem selo restrito a pet shops, e usa o placeholder `usuario@iadeveloper.cloud`. A coluna esquerda apresenta um carrossel de três benefícios: troca automática a cada 6 segundos, pausa enquanto o ponteiro ou o foco permanece sobre o bloco e troca imediata ao clicar em uma das três bolinhas indicadoras.
+
+O item Instagram aparece na navegação principal dos estabelecimentos sem depender de `enabled_modules.instagram`. A flag continua `false` por padrão; a tela do Instagram exibe um aviso "Em breve" sobre a futura integração com o Instagram Direct e as mensagens, sem simular um canal ativo.
+
+O Guia de raças usa uma lista com uma raça por linha, com Porte, Pelagem, Observações, Preço (R$) editável e botão Salvar por linha. O preço sugerido usa a variante ativa do porte da raça, a variante `ALL` ou o valor base do serviço selecionado; ao salvar, ele é persistido em `breed_service_rules.custom_price` para o serviço escolhido. As Observações continuam em `tenant_breeds.notes`. Ajustes já existentes de duração e observação para a IA (`custom_duration_minutes` e `notes_for_ai`) são preservados ao salvar o preço, e o backend expõe consulta e remoção tenant-scoped dessas regras. O agente WhatsApp continua lendo o preço pela mesma precedência de regra de raça.
+
+No WhatsApp, a conversa aberta é refletida no parâmetro `?chat=<id>`. No mobile, o botão "← Conversas" limpa o parâmetro e volta à lista; o voltar do navegador também retorna à lista e mantém a conversa desselecionada. A lista não seleciona mais a primeira conversa automaticamente.
+
+O script `supabase/tests/rls_isolation_test.sql` acompanha os defaults modulares atuais (`pets`, `pickup_delivery` e `instagram`) e promove o segundo membro a `TENANT_ADMIN` antes de rebaixar o primeiro, sem acionar prematuramente a trava de último administrador ativo.
 
 
 
@@ -333,4 +355,3 @@ Evitar overengineering e priorizar problemas reais dos clientes.
 \- Painéis administrativos protegidos.
 
 \- Não misturar gerenciamento manual e gerenciamento pelo EasyPanel sem estratégia definida.
-

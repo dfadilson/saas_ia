@@ -238,12 +238,32 @@ class PlatformTenantCreate(StrictModel):
     slug: str = Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", min_length=2, max_length=80)
     vertical_type: Literal["PETSHOP", "BARBEARIA"]
     enabled_modules: dict[str, StrictBool]
-    owner_email: str = Field(pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$", max_length=254)
+    owner_username: str = Field(pattern=r"^[a-z0-9._-]{3,40}$")
+    owner_password: str = Field(min_length=8, max_length=72)
 
 
-class TenantMemberInvite(StrictModel):
-    email: str = Field(pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$", max_length=254)
+class TenantMemberCreate(StrictModel):
+    username: str = Field(pattern=r"^[a-z0-9._-]{3,40}$")
+    password: str = Field(min_length=8, max_length=72)
+    display_name: str = Field(min_length=1, max_length=160)
     role: Literal["TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "PROFESSIONAL", "DRIVER"]
+
+
+class MemberPasswordReset(StrictModel):
+    password: str = Field(min_length=8, max_length=72)
+
+
+class PublicLeadCreate(StrictModel):
+    contact_name: str = Field(min_length=2, max_length=120)
+    business_name: str = Field(min_length=2, max_length=120)
+    email: str = Field(pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$", max_length=254)
+    phone: str = Field(min_length=8, max_length=30)
+    city_state: str = Field(min_length=2, max_length=100)
+    establishment_type: Literal["PETSHOP", "BARBERSHOP", "SALON", "CLINIC", "OTHER"]
+    employee_count: Literal["1", "2-5", "6-15", "16+"]
+    interests: list[Literal["WHATSAPP_AI", "SCHEDULING_TEAM", "PICKUP_DELIVERY"]] = Field(default_factory=list, max_length=3)
+    notes: str | None = Field(default=None, max_length=1000)
+    website: str = Field(default="", max_length=300)
 
 
 class TenantMemberUpdate(StrictModel):
@@ -257,6 +277,10 @@ class TenantMemberUpdate(StrictModel):
         if any(getattr(self, field) is None for field in self.model_fields_set):
             raise ValueError("Membership changes cannot be null")
         return self
+
+
+class PlatformLeadStatusUpdate(StrictModel):
+    status: Literal["NEW", "CONTACTED", "QUALIFIED", "DISMISSED"]
 
 
 class TenantModulesUpdate(StrictModel):

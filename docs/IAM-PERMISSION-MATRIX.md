@@ -24,7 +24,7 @@ Papéis de plataforma são concedidos fora do escopo operacional do tenant. Aces
 - `PROFESSIONAL`: visualiza a própria agenda e detalhes dos pets/serviços atribuídos; ABAC exige `professional_id == current_user.professional_id`.
 - `DRIVER`: visualiza e atualiza somente status de coletas/entregas atribuídas; ABAC exige `driver_id == current_user.driver_id`.
 
-`TENANT_ADMIN` pode convidar, alterar papel local e desativar membros apenas no próprio tenant, com `aal2`. Papéis globais de plataforma não são atribuíveis por esta interface nem por estas rotas. O banco impede remover o último administrador ativo de um tenant.
+`TENANT_ADMIN` e `MANAGER` podem criar contas de equipe no domínio `@iadeveloper.cloud`, alterar papéis locais, ativar/desativar e redefinir senhas no próprio tenant. As operações de `TENANT_ADMIN` exigem `aal2`; gerente não pode atribuir, alterar, desativar ou redefinir senha de `TENANT_ADMIN`. Contas de plataforma são sempre protegidas contra gestão local. O sistema rejeita e-mails já existentes sem vincular contas automaticamente. O `PLATFORM_OWNER` cria tenants e seu administrador inicial, e acessa os painéis globais de leads/monitoramento com `aal2`.
 
 ## Legenda
 
@@ -39,7 +39,7 @@ Papéis de plataforma são concedidos fora do escopo operacional do tenant. Aces
 | Recurso | PLATFORM_OWNER | PLATFORM_SUPPORT | PLATFORM_AGENT | TENANT_ADMIN | MANAGER | RECEPTIONIST | PROFESSIONAL | DRIVER |
 |---|---|---|---|---|---|---|---|---|
 | Tenants | G (plataforma) | R diagnóstico | R diagnóstico | G (próprio; sem exclusão implícita) | R (próprio) | R (próprio) | R (próprio) | R (próprio) |
-| Usuários / membros | G (plataforma) | R diagnóstico | R diagnóstico | G (próprio tenant) | R (próprio tenant) | — | — | — |
+| Usuários / membros | G (plataforma) | R diagnóstico | R diagnóstico | G (equipe local; `TENANT_ADMIN` protegido) | G (equipe local; sem `TENANT_ADMIN`) | — | — | — |
 | Clientes e pets | Acesso privilegiado auditado | R diagnóstico auditado | R mínimo e sanitizado | G | G | G operacional | R atribuídos à própria agenda | R mínimos para transporte atribuído |
 | Serviços | Acesso privilegiado auditado | R diagnóstico auditado | R mínimo e sanitizado | G | G | R | R atribuídos à agenda | R mínimos se necessários à entrega |
 | Agenda | Acesso privilegiado auditado | R diagnóstico auditado | R mínimo e sanitizado | G | G | G operacional | R próprios; pode avançar somente estados permitidos em seus agendamentos | R somente dados mínimos ligados à tarefa atribuída |

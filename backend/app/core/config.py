@@ -14,7 +14,8 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    APP_ENV: Literal["development", "test", "production"] = "development"
+    APP_ENV: Literal["development", "test", "production"] = "production"
+    ENABLE_API_DOCS: bool = False
     SUPABASE_URL: str
     SUPABASE_ANON_KEY: SecretStr
     SUPABASE_SERVICE_ROLE_KEY: SecretStr
@@ -25,6 +26,9 @@ class Settings(BaseSettings):
     EVOLUTION_API_BASE_URL: str | None = None
     EVOLUTION_API_GLOBAL_KEY: SecretStr | None = None
     INTERNAL_API_TOKEN: SecretStr | None = None
+    LEAD_WEBHOOK_URL: str | None = None
+    LEAD_WEBHOOK_SECRET: SecretStr | None = None
+    LEAD_RATE_LIMIT_HMAC_KEY: SecretStr | None = None
 
     @field_validator("SUPABASE_URL")
     @classmethod
@@ -70,11 +74,19 @@ class Settings(BaseSettings):
                 raise ValueError("EVOLUTION_API_BASE_URL must use HTTPS in production")
             if "*" in self.cors_origins:
                 raise ValueError("Wildcard CORS origins are forbidden in production")
+            if self.LEAD_WEBHOOK_URL and urlparse(self.LEAD_WEBHOOK_URL).scheme != "https":
+                raise ValueError("LEAD_WEBHOOK_URL must use HTTPS in production")
         return self
 
     @property
     def cors_origins(self) -> list[str]:
-        return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+        configured = [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+        if configured:
+            return configured
+        allowed = ["https://zuxoia.iadeveloper.cloud", "https://clientes.iadeveloper.cloud", "https://app.iadeveloper.cloud"]
+        if self.APP_ENV != "production":
+            allowed.extend(["http://localhost:3000", "http://127.0.0.1:3000"])
+        return allowed
 
     @property
     def supabase_issuer(self) -> str:

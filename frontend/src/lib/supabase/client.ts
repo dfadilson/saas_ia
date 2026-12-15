@@ -10,7 +10,7 @@ export function createClient(): SupabaseClient {
   if (!browserClient) {
     const { url, key } = getSupabasePublicEnv();
     browserClient = createBrowserClient(url, key, {
-      auth: { flowType: "pkce", autoRefreshToken: true, detectSessionInUrl: true },
+      auth: { flowType: "pkce", persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
     });
   }
   return browserClient;

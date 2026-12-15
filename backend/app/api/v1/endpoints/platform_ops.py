@@ -1,0 +1,66 @@
+"""Platform-owner-only lead and monitoring views."""
+import time
+from typing import Any
+
+from fastapi import APIRouter, Depends
+from supabase import Client
+
+from app.api.v1.schemas import PlatformLeadStatusUpdate
+from app.core.audit import record_audit_log
+from app.core.config import Settings, get_settings
+from app.core.database import execute_query
+from app.core.supabase import get_service_supabase_client
+from app.security.auth import AuthenticatedUser, get_authenticated_supabase, get_current_user, require_mfa_aal2, require_platform_roles
+
+router = APIRouter(prefix="/platform", tags=["platform-admin"])
+
+
+@router.get("/leads")
+def list_platform_leads(
+    _roles: list[str] = Depends(require_platform_roles({"PLATFORM_OWNER"})),
+    _mfa: AuthenticatedUser = Depends(require_mfa_aal2()),
+    client: Client = Depends(get_authenticated_supabase),
+) -> list[dict[str, Any]]:
+    return execute_query(client.table("platform_leads").select("*").order("created_at", desc=True), operation="platform_list_leads")
+
+
+@router.patch("/leads/{lead_id}")
+async def update_platform_lead(
+    lead_id: str,
+    payload: PlatformLeadStatusUpdate,
+    roles: list[str] = Depends(require_platform_roles({"PLATFORM_OWNER"})),
+    user: AuthenticatedUser = Depends(require_mfa_aal2()),
+    client: Client = Depends(get_authenticated_supabase),
+) -> dict[str, Any]:
+    rows = execute_query(client.table("platform_leads").update({"status": payload.status}).eq("id", lead_id).select("id,status,created_at"), operation="platform_update_lead")
+    result = rows[0] if rows else None
+    if result is None:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=404, detail="Lead not found")
+    await record_audit_log(tenant_id=None, actor_user_id=user.sub, action="platform_lead.status_update", resource_type="platform_lead", resource_id=lead_id, metadata={"status": payload.status})
+    return result
+
+
+@router.get("/monitoring")
+def platform_monitoring(
+    _roles: list[str] = Depends(require_platform_roles({"PLATFORM_OWNER"})),
+    _mfa: AuthenticatedUser = Depends(require_mfa_aal2()),
+    client: Client = Depends(get_service_supabase_client),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    started = time.perf_counter()
+    def count(table: str, filters: tuple[str, Any] | None = None) -> int:
+        query = client.table(table).select("id", count="exact")
+        if filters:
+            query = query.eq(*filters)
+        response = query.limit(1).execute()
+        return int(getattr(response, "count", 0) or 0)
+    try:
+        active_tenants = count("tenants", ("is_active", True))
+        channels = count("whatsapp_channels", ("is_active", True))
+        pending_leads = count("platform_leads", ("status", "NEW"))
+        db = {"connected": True, "latency_ms": round((time.perf_counter() - started) * 1000, 2)}
+    except Exception:
+        db = {"connected": False, "latency_ms": None}
+        active_tenants = channels = pending_leads = None
+    return {"api_status": "ok", "database": db, "active_tenants": active_tenants, "whatsapp_channels": channels, "pending_leads": pending_leads, "app_env": settings.APP_ENV}

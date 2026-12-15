@@ -8,8 +8,11 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
 from app.core.config import get_settings
+from app.core.config import Settings
 from app.core.logging import _redact
-from app.main import app
+from app.main import app, create_app
+from app.api.v1.endpoints.members import _guard_protected_target
+from app.api.v1.schemas import TenantMemberCreate
 from app.security.auth import (
     AuthenticatedUser,
     decode_access_token,
@@ -28,6 +31,7 @@ class FakeQuery:
         self.filters: dict[str, object] = {}
         self.insert_row: dict[str, object] | None = None
         self.update_row: dict[str, object] | None = None
+        self.delete_requested = False
         self.membership_filters: dict[str, list[object]] = {}
 
     def select(self, _: str) -> "FakeQuery":
@@ -64,6 +68,10 @@ class FakeQuery:
         self.update_row = row
         return self
 
+    def delete(self) -> "FakeQuery":
+        self.delete_requested = True
+        return self
+
     def execute(self) -> SimpleNamespace:
         if self.insert_row is not None:
             row = {"id": str(uuid4()), **self.insert_row}
@@ -79,6 +87,10 @@ class FakeQuery:
             if all(str(row.get(key)) == str(value) for key, value in self.filters.items())
             and all(str(row.get(key)) in {str(item) for item in values} for key, values in self.membership_filters.items())
         ]
+        if self.delete_requested:
+            for row in filtered:
+                rows.remove(row)
+            return SimpleNamespace(data=filtered)
         if self.update_row is not None:
             for row in filtered:
                 row.update(self.update_row)
@@ -116,7 +128,10 @@ class FakeSupabase:
                 {"user_id": str(USER_A), "role": role, "is_active": True}
                 for role in (platform_roles or [])
             ],
-            "services": [],
+            "services": [{"id": "a5000000-0000-4000-8000-000000000001", "tenant_id": str(TENANT_A), "duration_minutes": 60, "price_cents": 5000, "is_active": True}],
+            "service_variants": [],
+            "breed_service_rules": [],
+            "tenant_breeds": [],
             "customers": [],
             "pets": [],
             "appointments": [],
@@ -376,6 +391,86 @@ async def test_receptionist_cannot_manage_tenant_members(client: AsyncClient) ->
     override_auth(fake)
     response = await client.get(f"/api/v1/tenants/{TENANT_A}/members")
     assert response.status_code == 403
+
+
+@pytest.mark.parametrize("role", ["RECEPTIONIST", "PROFESSIONAL", "DRIVER"])
+@pytest.mark.asyncio
+async def test_non_managers_are_blocked_from_all_member_mutations(client: AsyncClient, role: str) -> None:
+    fake = FakeSupabase(role=role)
+    override_auth(fake)
+    base = f"/api/v1/tenants/{TENANT_A}/members"
+    responses = [
+        await client.get(base),
+        await client.post(base, json={"username": "sam.staff", "password": "Synthetic-123!", "display_name": "Staff", "role": "RECEPTIONIST"}),
+        await client.patch(f"{base}/{USER_A}", json={"is_active": False}),
+        await client.post(f"{base}/{USER_A}/reset-password", json={"password": "Synthetic-456!"}),
+    ]
+    assert [response.status_code for response in responses] == [403, 403, 403, 403]
+
+
+def test_production_api_docs_are_disabled_by_default() -> None:
+    settings = get_settings().model_copy(update={"APP_ENV": "production", "ENABLE_API_DOCS": False})
+    production_app = create_app(settings)
+    assert production_app.openapi_url is None
+    assert all(getattr(route, "path", None) not in {"/docs", "/redoc", "/openapi.json"} for route in production_app.routes)
+
+
+def test_production_api_docs_require_explicit_opt_in() -> None:
+    settings = get_settings().model_copy(update={"APP_ENV": "production", "ENABLE_API_DOCS": True})
+    assert create_app(settings).openapi_url == "/openapi.json"
+
+
+def test_production_cors_defaults_to_the_three_official_hosts() -> None:
+    settings = get_settings().model_copy(update={"APP_ENV": "production", "CORS_ORIGINS": ""})
+    assert set(settings.cors_origins) == {
+        "https://zuxoia.iadeveloper.cloud",
+        "https://clientes.iadeveloper.cloud",
+        "https://app.iadeveloper.cloud",
+    }
+
+
+def test_safe_runtime_defaults_to_production_without_api_docs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("APP_ENV", raising=False)
+    settings = Settings(_env_file=None, SUPABASE_URL="https://unit-test.supabase.invalid", SUPABASE_ANON_KEY="anon", SUPABASE_SERVICE_ROLE_KEY="service")
+    assert settings.APP_ENV == "production"
+    assert settings.ENABLE_API_DOCS is False
+
+
+@pytest.mark.asyncio
+async def test_production_docs_endpoints_return_not_found() -> None:
+    settings = get_settings().model_copy(update={"APP_ENV": "production", "ENABLE_API_DOCS": False})
+    production_app = create_app(settings)
+    async with AsyncClient(transport=ASGITransport(app=production_app), base_url="http://testserver") as production_client:
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            response = await production_client.get(path)
+            assert response.status_code == 404
+
+
+def test_tenant_member_creation_requires_safe_local_username_and_password() -> None:
+    payload = TenantMemberCreate(username="joao.silva", password="Synthetic-123!", display_name="João Silva", role="RECEPTIONIST")
+    assert payload.username == "joao.silva"
+    with pytest.raises(ValueError):
+        TenantMemberCreate(username="joao@example.com", password="Synthetic-123!", display_name="João Silva", role="RECEPTIONIST")
+    with pytest.raises(ValueError):
+        TenantMemberCreate(username="joao", password="short", display_name="João Silva", role="RECEPTIONIST")
+
+
+def test_manager_cannot_manage_tenant_admin_membership() -> None:
+    admin = FakeSupabase(role="MANAGER")
+    target = UUID("a0000000-0000-4000-8000-000000000099")
+    admin.rows["tenant_memberships"].append({"id": str(uuid4()), "tenant_id": str(TENANT_A), "user_id": str(target), "role": "TENANT_ADMIN", "is_active": True})
+    with pytest.raises(Exception) as error:
+        _guard_protected_target(admin, TENANT_A, target)
+    assert getattr(error.value, "status_code", None) == 403
+
+
+def test_member_from_another_tenant_is_forbidden_not_resolved() -> None:
+    admin = FakeSupabase(role="MANAGER")
+    foreign = UUID("b0000000-0000-4000-8000-000000000055")
+    admin.rows["tenant_memberships"].append({"id": str(uuid4()), "tenant_id": "b1000000-0000-4000-8000-000000000001", "user_id": str(foreign), "role": "RECEPTIONIST", "is_active": True})
+    with pytest.raises(Exception) as error:
+        _guard_protected_target(admin, TENANT_A, foreign, reset=True)
+    assert getattr(error.value, "status_code", None) == 403
 
 
 @pytest.mark.asyncio

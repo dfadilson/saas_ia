@@ -14,11 +14,13 @@ logger = logging.getLogger(__name__)
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging()
+    docs_enabled = settings.APP_ENV != "production" or settings.ENABLE_API_DOCS
     application = FastAPI(
         title="SaaS IA para Pet Shops API",
         version="0.1.0",
-        docs_url=None if settings.APP_ENV == "production" else "/docs",
-        redoc_url=None,
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
     )
 
     application.add_middleware(

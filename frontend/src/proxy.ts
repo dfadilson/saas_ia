@@ -3,6 +3,28 @@ import { NextResponse, type NextRequest } from "next/server";
 import { getSupabasePublicEnv } from "@/lib/supabase/env";
 
 export async function proxy(request: NextRequest) {
+  const rawHost = request.headers.get("x-forwarded-host") ?? request.headers.get("host") ?? request.nextUrl.host;
+  const host = rawHost.split(",")[0].trim().toLowerCase().replace(/:\d+$/, "").replace(/\.$/, "");
+  const path = request.nextUrl.pathname;
+  const local = host === "localhost" || host === "127.0.0.1";
+  const knownHost = ["zuxoia.iadeveloper.cloud", "clientes.iadeveloper.cloud", "cliente.iadeveloper.cloud", "portal.iadeveloper.cloud", "app.iadeveloper.cloud"].includes(host);
+  if (!local && !knownHost) return NextResponse.redirect("https://zuxoia.iadeveloper.cloud/");
+
+  if (!local && host === "zuxoia.iadeveloper.cloud") {
+    if (path === "/") return NextResponse.rewrite(new URL("/vitrine", request.url));
+    if (["/vitrine", "/icon.svg", "/robots.txt", "/sitemap.xml"].includes(path)) return NextResponse.next();
+    return NextResponse.redirect(new URL("/", request.url));
+  }
+  if (!local && ["clientes.iadeveloper.cloud", "cliente.iadeveloper.cloud", "portal.iadeveloper.cloud"].includes(host) && path.startsWith("/platform")) {
+    return NextResponse.redirect(new URL("/dashboard", request.url));
+  }
+  if (!local && host === "app.iadeveloper.cloud") {
+    if (path === "/") return NextResponse.redirect(new URL("/platform/tenants", request.url));
+    if (!(path === "/login" || path === "/platform" || path.startsWith("/platform/"))) {
+      return NextResponse.redirect(new URL("/platform/tenants", request.url));
+    }
+  }
+
   let response = NextResponse.next({ request });
   const { url, key } = getSupabasePublicEnv();
   const supabase = createServerClient(url, key, {
@@ -18,6 +40,9 @@ export async function proxy(request: NextRequest) {
     },
   });
 
+  if (!(local || ["clientes.iadeveloper.cloud", "cliente.iadeveloper.cloud", "portal.iadeveloper.cloud", "app.iadeveloper.cloud"].includes(host))) {
+    return response;
+  }
   await supabase.auth.getClaims();
   return response;
 }

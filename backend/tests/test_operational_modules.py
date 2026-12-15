@@ -253,3 +253,50 @@ async def test_professional_sees_only_own_appointments(operational_client: Async
     response = await operational_client.get(f"/api/v1/tenants/{TENANT_A}/appointments")
     assert response.status_code == 200
     assert [row["id"] for row in response.json()] == ["a7000000-0000-4000-8000-000000000001"]
+
+
+@pytest.mark.asyncio
+async def test_breed_service_rules_list_and_delete_are_tenant_scoped(
+    operational_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def record_audit(**_: object) -> None:
+        return None
+
+    monkeypatch.setattr("app.api.v1.endpoints.catalog.record_audit_log", record_audit)
+    breed_id = "a4000000-0000-4000-8000-000000000001"
+    service_id = "a5000000-0000-4000-8000-000000000001"
+    own_rule_id = "ab000000-0000-4000-8000-000000000001"
+    foreign_rule_id = "bb000000-0000-4000-8000-000000000001"
+    fake = FakeSupabase(role="MANAGER")
+    fake.rows["breed_service_rules"] = [
+        {
+            "id": own_rule_id, "tenant_id": str(TENANT_A), "breed_id": breed_id,
+            "service_id": service_id, "custom_duration_minutes": 90,
+            "custom_price": "75.00", "notes_for_ai": "Pelagem longa",
+        },
+        {
+            "id": foreign_rule_id, "tenant_id": "b1000000-0000-4000-8000-000000000001",
+            "breed_id": "b4000000-0000-4000-8000-000000000001",
+            "service_id": "b5000000-0000-4000-8000-000000000001",
+            "custom_duration_minutes": None, "custom_price": "80.00", "notes_for_ai": None,
+        },
+    ]
+    override_auth(fake, user=make_user(aal="aal1"))
+
+    listed = await operational_client.get(
+        f"/api/v1/tenants/{TENANT_A}/breeds/service-rules?service_id={service_id}"
+    )
+    assert listed.status_code == 200
+    assert [row["id"] for row in listed.json()] == [own_rule_id]
+
+    removed = await operational_client.delete(
+        f"/api/v1/tenants/{TENANT_A}/breeds/{breed_id}/service-rules/{service_id}"
+    )
+    assert removed.status_code == 204
+    assert all(row["id"] != own_rule_id for row in fake.rows["breed_service_rules"])
+    assert any(row["id"] == foreign_rule_id for row in fake.rows["breed_service_rules"])
+
+    missing = await operational_client.delete(
+        f"/api/v1/tenants/{TENANT_A}/breeds/{breed_id}/service-rules/{service_id}"
+    )
+    assert missing.status_code == 404
