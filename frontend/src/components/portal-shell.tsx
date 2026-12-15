@@ -73,8 +73,11 @@ export function PortalShell({ children }: Props) {
 
   const visibleItems = useMemo(() => navItems.filter((item) => {
     if (["/guia-de-pets", "/leva-e-traz"].includes(item.href) && tenant?.vertical_type !== "PETSHOP") return false;
-    // Pet shops manage prices in the Guia de Pets; the service catalog page stays for other verticals.
-    if (item.href === "/servicos" && tenant?.vertical_type === "PETSHOP") return false;
+    // Serviços is a pluggable module: on by default for barbershops, opt-in for pet shops (which use the Guia de Pets).
+    if (item.href === "/servicos") {
+      const flag = tenant?.enabled_modules.services;
+      if (!(flag === true || (flag !== false && tenant?.vertical_type !== "PETSHOP"))) return false;
+    }
     if (item.module && tenant?.enabled_modules[item.module] !== true) return false;
     if (item.href === "/dashboard") return true;
     return Boolean(tenant && item.roles.includes(tenant.role));

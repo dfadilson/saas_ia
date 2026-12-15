@@ -26,7 +26,7 @@ from app.security.auth import (
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/platform/tenants", tags=["platform-admin"])
 _TENANT_COLUMNS = "id,name,slug,vertical_type,enabled_modules,is_active,created_at"
-_MODULES = {"pets", "pickup_delivery", "instagram"}
+_MODULES = {"pets", "pickup_delivery", "instagram", "services"}
 
 
 def _validate_modules(vertical: str, modules: dict[str, bool]) -> dict[str, bool]:
@@ -34,7 +34,8 @@ def _validate_modules(vertical: str, modules: dict[str, bool]) -> dict[str, bool
         raise HTTPException(status_code=422, detail="Unsupported tenant module")
     if vertical != "PETSHOP" and (modules.get("pets") is True or modules.get("pickup_delivery") is True):
         raise HTTPException(status_code=422, detail="Pet modules are only available to Pet Shops")
-    return {name: modules.get(name, False) for name in sorted(_MODULES)}
+    # The service catalog menu is on by default for non pet-shop verticals; pet shops use the Guia de Pets unless enabled.
+    return {name: modules.get(name, name == "services" and vertical != "PETSHOP") for name in sorted(_MODULES)}
 
 
 def _user_id_from_response(response: Any) -> UUID:

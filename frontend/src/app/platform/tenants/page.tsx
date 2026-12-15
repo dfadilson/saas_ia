@@ -12,7 +12,7 @@ export default function PlatformTenantsPage() {
   const [ownerUsername, setOwnerUsername] = useState("");
   const [ownerPassword, setOwnerPassword] = useState("");
   const [vertical, setVertical] = useState<"PETSHOP" | "BARBEARIA">("PETSHOP");
-  const [modules, setModules] = useState({ pets: true, pickup_delivery: true, instagram: false });
+  const [modules, setModules] = useState({ pets: true, pickup_delivery: true, instagram: false, services: false });
   const [isOwner, setIsOwner] = useState(false);
   const [aal2, setAal2] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -43,7 +43,7 @@ export default function PlatformTenantsPage() {
 
   function selectVertical(value: "PETSHOP" | "BARBEARIA") {
     setVertical(value);
-    setModules((current) => value === "PETSHOP" ? { ...current, pets: true, pickup_delivery: true } : { ...current, pets: false, pickup_delivery: false });
+    setModules((current) => value === "PETSHOP" ? { ...current, pets: true, pickup_delivery: true, services: false } : { ...current, pets: false, pickup_delivery: false, services: true });
   }
 
   async function createTenant(event: FormEvent<HTMLFormElement>) {
@@ -102,7 +102,7 @@ export default function PlatformTenantsPage() {
           <label className="text-xs font-semibold">Usuário do administrador<input required pattern="[a-z0-9._-]{3,40}" value={ownerUsername} onChange={(event) => setOwnerUsername(event.target.value.toLowerCase())} className={fieldClass} /><span className="mt-1 block text-xs text-slate-500">@iadeveloper.cloud</span></label>
           <label className="text-xs font-semibold">Senha inicial<input required type="text" minLength={8} maxLength={72} value={ownerPassword} onChange={(event) => setOwnerPassword(event.target.value)} className={fieldClass} /><button type="button" onClick={() => setOwnerPassword(makePassword())} className="mt-2 rounded-lg border px-3 py-2 text-xs">Gerar senha</button><button type="button" disabled={!ownerPassword} onClick={() => void navigator.clipboard?.writeText(ownerPassword)} className="ml-2 rounded-lg border px-3 py-2 text-xs">Copiar</button></label>
           <label className="text-xs font-semibold">Vertical<select value={vertical} onChange={(event) => selectVertical(event.target.value as "PETSHOP" | "BARBEARIA")} className={fieldClass}><option value="PETSHOP">Pet Shop</option><option value="BARBEARIA">Barbearia</option></select></label>
-          <fieldset className="md:col-span-2"><legend className="mb-2 text-xs font-semibold">Módulos opcionais</legend><div className="flex flex-wrap gap-3">{(["pets", "pickup_delivery", "instagram"] as const).map((module) => <label key={module} className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs"><input type="checkbox" disabled={vertical === "BARBEARIA" && module !== "instagram"} checked={modules[module]} onChange={(event) => setModules((current) => ({ ...current, [module]: event.target.checked }))} />{module === "pets" ? "Pets e raças" : module === "pickup_delivery" ? "Leva e traz" : "Instagram (em breve)"}</label>)}</div></fieldset>
+          <fieldset className="md:col-span-2"><legend className="mb-2 text-xs font-semibold">Módulos opcionais</legend><div className="flex flex-wrap gap-3">{(["pets", "pickup_delivery", "services", "instagram"] as const).map((module) => <label key={module} className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs"><input type="checkbox" disabled={vertical === "BARBEARIA" && (module === "pets" || module === "pickup_delivery")} checked={modules[module]} onChange={(event) => setModules((current) => ({ ...current, [module]: event.target.checked }))} />{module === "pets" ? "Pets e raças" : module === "pickup_delivery" ? "Leva e traz" : module === "services" ? "Serviços (catálogo)" : "Instagram (em breve)"}</label>)}</div></fieldset>
           <div className="md:col-span-2"><button disabled={busy || blocked} className="rounded-xl bg-blue-700 px-5 py-3 text-sm font-semibold text-white disabled:opacity-50">{busy ? "Criando…" : "Criar tenant e administrador"}</button></div>
         </form>
       </section>

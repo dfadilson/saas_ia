@@ -123,6 +123,7 @@ export const api = {
   createBreed: (tenantId: string, payload: Record<string, unknown>) => request<TenantBreed>(tenantPath(tenantId, "breeds"), { method: "POST", body: JSON.stringify(payload) }),
   updateBreed: (tenantId: string, breedId: string, payload: Record<string, unknown>) => request<TenantBreed>(`${tenantPath(tenantId, `breeds/${encodeURIComponent(breedId)}`)}`, { method: "PATCH", body: JSON.stringify(payload) }),
   breedRules: (tenantId: string, breedId: string) => request<BreedServiceRule[]>(tenantPath(tenantId, `breeds/${encodeURIComponent(breedId)}/service-rules`)),
+  allBreedRules: (tenantId: string) => request<BreedServiceRule[]>(tenantPath(tenantId, "breeds/service-rules")),
   breedServiceRules: (tenantId: string, serviceId: string) => request<BreedServiceRule[]>(`${tenantPath(tenantId, "breeds/service-rules")}?service_id=${encodeURIComponent(serviceId)}`),
   upsertBreedRule: (tenantId: string, breedId: string, payload: Record<string, unknown>) => request<BreedServiceRule>(`${tenantPath(tenantId, `breeds/${encodeURIComponent(breedId)}/service-rules`)}`, { method: "PUT", body: JSON.stringify(payload) }),
   deleteBreedRule: (tenantId: string, breedId: string, serviceId: string) => request<void>(`${tenantPath(tenantId, `breeds/${encodeURIComponent(breedId)}/service-rules/${encodeURIComponent(serviceId)}`)}`, { method: "DELETE" }),
