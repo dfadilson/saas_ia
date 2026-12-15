@@ -83,8 +83,13 @@ class Settings(BaseSettings):
         if self.APP_ENV == "production":
             if urlparse(self.SUPABASE_URL).scheme != "https":
                 raise ValueError("SUPABASE_URL must use HTTPS in production")
-            if self.EVOLUTION_API_BASE_URL and urlparse(self.EVOLUTION_API_BASE_URL).scheme != "https":
-                raise ValueError("EVOLUTION_API_BASE_URL must use HTTPS in production")
+            if self.EVOLUTION_API_BASE_URL:
+                evolution = urlparse(self.EVOLUTION_API_BASE_URL)
+                # Plain HTTP is accepted only for an internal service name on the private Docker network
+                # (a single-label host such as saas-core_evolution-api). Any public host must use HTTPS.
+                internal_host = evolution.scheme == "http" and bool(evolution.hostname) and "." not in evolution.hostname and evolution.hostname != "localhost"
+                if evolution.scheme != "https" and not internal_host:
+                    raise ValueError("EVOLUTION_API_BASE_URL must use HTTPS in production (HTTP only for an internal service name)")
             if "*" in self.cors_origins:
                 raise ValueError("Wildcard CORS origins are forbidden in production")
             if self.LEAD_WEBHOOK_URL and urlparse(self.LEAD_WEBHOOK_URL).scheme != "https":
