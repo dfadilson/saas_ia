@@ -144,4 +144,5 @@ export const api = {
   createKnowledge: (tenantId: string, payload: Record<string, unknown>) => request<KnowledgeEntry>(tenantPath(tenantId, "knowledge-base"), { method: "POST", body: JSON.stringify(payload) }),
   approveKnowledge: (tenantId: string, entryId: string) => request<KnowledgeEntry>(`${tenantPath(tenantId, `knowledge-base/${encodeURIComponent(entryId)}/approve`)}`, { method: "POST", body: JSON.stringify({ status: "APPROVED" }) }),
   pickups: (tenantId: string) => request<PickupDelivery[]>(tenantPath(tenantId, "pickup-deliveries")),
+  updatePickup: (tenantId: string, pickupId: string, payload: { status?: string; driver_user_id?: string | null }) => request<PickupDelivery>(tenantPath(tenantId, `pickup-deliveries/${encodeURIComponent(pickupId)}`), { method: "PATCH", body: JSON.stringify(payload) }),
 };

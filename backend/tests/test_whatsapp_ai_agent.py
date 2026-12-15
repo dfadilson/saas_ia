@@ -37,7 +37,7 @@ def test_evolution_adapter_normalizes_phone_and_ignores_group_messages() -> None
 
 def test_gemini_function_tools_are_valid_sdk_declarations() -> None:
     declarations = [types.FunctionDeclaration.model_validate(item) for item in _TOOLS]
-    assert {item.name for item in declarations} == {"list_services", "quote_service", "check_availability", "upsert_customer_and_pet", "create_appointment", "request_human_handoff"}
+    assert {item.name for item in declarations} == {"list_services", "quote_service", "check_availability", "upsert_customer_and_pet", "create_appointment", "add_pickup_to_appointment", "request_human_handoff"}
 
 
 def test_petless_vertical_does_not_expose_pet_fields_to_gemini() -> None:
