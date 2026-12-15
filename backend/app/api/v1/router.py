@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from app.api.v1.endpoints import appointments, catalog, conversations, customers, members, me, operations, pickup_knowledge, pets, platform, platform_ops, public_leads, services, webhooks
+from app.api.v1.endpoints import appointments, catalog, conversations, customers, members, me, operations, pickup_knowledge, pets, platform, platform_ops, public_leads, services, webhooks, whatsapp_channel
 
 router = APIRouter()
 router.include_router(me.router, prefix="/api/v1")
@@ -17,3 +17,4 @@ router.include_router(members.router, prefix="/api/v1")
 router.include_router(platform.router, prefix="/api/v1")
 router.include_router(public_leads.router, prefix="/api/v1")
 router.include_router(platform_ops.router, prefix="/api/v1")
+router.include_router(whatsapp_channel.router, prefix="/api/v1")

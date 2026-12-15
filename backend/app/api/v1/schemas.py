@@ -225,12 +225,17 @@ class TenantMembershipRead(BaseModel):
     role: str
     vertical_type: str
     enabled_modules: dict[str, StrictBool]
+    via_platform: bool = False
 
 
 class MeRead(BaseModel):
     user_id: UUID
     platform_roles: list[str]
     tenant_memberships: list[TenantMembershipRead]
+
+
+class PlatformTenantStatusUpdate(StrictModel):
+    is_active: bool
 
 
 class PlatformTenantCreate(StrictModel):

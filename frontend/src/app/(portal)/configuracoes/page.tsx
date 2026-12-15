@@ -5,6 +5,7 @@ import type { FormEvent } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { PageTitle, Panel } from "@/components/page-title";
 import { usePortal } from "@/components/portal-context";
+import { WhatsAppConnectionPanel } from "@/components/whatsapp-connection";
 
 type TotpSetup = { id: string; qr: string; secret: string };
 
@@ -154,6 +155,7 @@ export default function SettingsPage() {
             </p>
           )}
         </Panel>
+        <WhatsAppConnectionPanel />
       </div>
     </>
   );

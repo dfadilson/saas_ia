@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import logging
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -14,7 +15,7 @@ from app.core.database import execute_query
 from app.core.supabase import get_service_supabase_client
 from app.services.ai_agent import PetShopAIAgent
 from app.integrations.whatsapp.agent import process_customer_message
-from app.integrations.whatsapp.evolution import EvolutionAPIAdapter
+from app.integrations.whatsapp.evolution import CONNECTION_STATE_TO_STATUS, EvolutionAPIAdapter
 from app.security.auth import AuthenticatedUser, TenantContext, get_authenticated_supabase, get_current_user, require_roles
 
 logger = logging.getLogger(__name__)
@@ -50,7 +51,7 @@ async def _send_and_store(client: Any, adapter: EvolutionAPIAdapter, channel: di
 
 @router.post("/webhooks/evolution")
 @router.post("/webhooks/whatsapp/{provider}")
-async def evolution_webhook(request: Request, provider: str = "evolution", x_webhook_secret: str | None = Header(default=None)) -> dict[str, Any]:
+async def evolution_webhook(request: Request, provider: str = "evolution", x_webhook_secret: str | None = Header(default=None), secret: str | None = Query(default=None, max_length=200)) -> dict[str, Any]:
     if provider.casefold() != "evolution":
         raise HTTPException(404, "WhatsApp provider is not supported")
     content_length = request.headers.get("content-length")
@@ -77,10 +78,29 @@ async def evolution_webhook(request: Request, provider: str = "evolution", x_web
         raise HTTPException(401, "Unknown WhatsApp channel")
     channel = channels[0]
     headers = request.headers
-    token = x_webhook_secret or headers.get("apikey")
-    candidate = hashlib.sha256(token.encode()).hexdigest() if token else ""
-    if not hmac.compare_digest(candidate, str(channel["webhook_secret_hash"]).lower()):
+    # Channels provisioned by the platform carry their own random secret in the callback URL;
+    # legacy channels keep authenticating through the header.
+    expected = str(channel["webhook_secret_hash"]).lower()
+    candidates = [token for token in (x_webhook_secret, headers.get("apikey"), secret) if token]
+    authenticated = False
+    for token in candidates:  # evaluate all, so a stray provider header never shadows the URL secret
+        if hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest(), expected):
+            authenticated = True
+    if not authenticated:
         raise HTTPException(401, "Invalid webhook credentials")
+    # Deactivated tenants must not receive or answer messages, even though the channel row still exists.
+    active_tenant = await asyncio.to_thread(execute_query, service.table("tenants").select("id").eq("id", channel["tenant_id"]).eq("is_active", True).limit(1), operation="check_whatsapp_tenant_active")
+    if not active_tenant:
+        return {"accepted": True, "processed": 0}
+    event = str(payload.get("event") or "").replace("_", ".").lower()
+    if event == "connection.update":
+        data = payload.get("data")
+        state = data.get("state") if isinstance(data, dict) else None
+        status = CONNECTION_STATE_TO_STATUS.get(state) if isinstance(state, str) else None
+        if status:
+            # tenant_id and id come from the authenticated channel row, never from the payload.
+            await asyncio.to_thread(execute_query, service.table("whatsapp_channels").update({"connection_status": status, "connection_updated_at": datetime.now(UTC).isoformat()}).eq("tenant_id", channel["tenant_id"]).eq("id", channel["id"]), operation="whatsapp_connection_update")
+        return {"accepted": True, "processed": 0}
     messages = adapter.parse_webhook(payload, headers)
     processed = 0
     for message in messages:

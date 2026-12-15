@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     GEMINI_MODEL: str = "gemini-2.5-flash"
     EVOLUTION_API_BASE_URL: str | None = None
     EVOLUTION_API_GLOBAL_KEY: SecretStr | None = None
+    # URL que a Evolution API usa para chamar este backend (rede interna do Easypanel ou URL pública).
+    EVOLUTION_WEBHOOK_URL: str | None = None
     INTERNAL_API_TOKEN: SecretStr | None = None
     LEAD_WEBHOOK_URL: str | None = None
     LEAD_WEBHOOK_SECRET: SecretStr | None = None
@@ -48,6 +50,17 @@ class Settings(BaseSettings):
         parsed = urlparse(normalized)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError("EVOLUTION_API_BASE_URL must be an absolute HTTP(S) URL")
+        return normalized
+
+    @field_validator("EVOLUTION_WEBHOOK_URL")
+    @classmethod
+    def validate_evolution_webhook_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        normalized = value.strip().rstrip("/")
+        parsed = urlparse(normalized)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.query or parsed.fragment:
+            raise ValueError("EVOLUTION_WEBHOOK_URL must be an absolute HTTP(S) URL without query string")
         return normalized
 
     @field_validator("GEMINI_MODEL")

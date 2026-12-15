@@ -134,7 +134,12 @@ def get_tenant_context(
         .limit(1),
         operation="resolve_tenant_membership",
     )
-    if not memberships:
+    role = memberships[0]["role"] if memberships else None
+    if role != "TENANT_ADMIN" and current_user.aal == "aal2":
+        # A PLATFORM_OWNER with MFA acts as administrator in every active tenant (RLS mirrors this rule).
+        if "PLATFORM_OWNER" in get_platform_roles(current_user=current_user, client=client):
+            role = "TENANT_ADMIN"
+    if role is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tenant access denied")
 
     tenants = execute_query(
@@ -154,7 +159,7 @@ def get_tenant_context(
         name=tenant["name"],
         vertical_type=tenant["vertical_type"],
         enabled_modules=tenant.get("enabled_modules") or {},
-        role=memberships[0]["role"],
+        role=role,
     )
 
 

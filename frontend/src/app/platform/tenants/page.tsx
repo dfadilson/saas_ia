@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useState, type FormEvent } from "react";
 import { ApiError, api, type PlatformTenant } from "@/lib/api";
 import { createClient } from "@/lib/supabase/client";
 
@@ -57,6 +57,34 @@ export default function PlatformTenantsPage() {
     finally { setBusy(false); }
   }
 
+  const [action, setAction] = useState<{ id: string; kind: "deactivate" | "delete" } | null>(null);
+  const [confirmSlug, setConfirmSlug] = useState("");
+  const [rowBusy, setRowBusy] = useState("");
+
+  function openAction(id: string, kind: "deactivate" | "delete") { setAction({ id, kind }); setConfirmSlug(""); setError(""); setMessage(""); }
+
+  async function changeStatus(tenant: PlatformTenant, active: boolean) {
+    setRowBusy(tenant.id); setError(""); setMessage("");
+    try {
+      await api.setPlatformTenantActive(tenant.id, active);
+      setAction(null);
+      setMessage(active ? `${tenant.name} foi reativado.` : `${tenant.name} foi desativado. Os dados continuam salvos e podem ser reativados quando quiser.`);
+      await load();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Não foi possível alterar o estado do estabelecimento."); }
+    finally { setRowBusy(""); }
+  }
+
+  async function removeTenant(tenant: PlatformTenant) {
+    setRowBusy(tenant.id); setError(""); setMessage("");
+    try {
+      await api.deletePlatformTenant(tenant.id, confirmSlug.trim());
+      setAction(null); setConfirmSlug("");
+      setMessage(`${tenant.name} foi excluído definitivamente.`);
+      await load();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Não foi possível excluir o estabelecimento."); }
+    finally { setRowBusy(""); }
+  }
+
   const blocked = !isOwner || !aal2;
   return <main className="min-h-screen bg-[#f6f8fc] px-4 py-8 text-slate-900 sm:px-8">
     <div className="mx-auto max-w-6xl">
@@ -78,7 +106,7 @@ export default function PlatformTenantsPage() {
           <div className="md:col-span-2"><button disabled={busy || blocked} className="rounded-xl bg-blue-700 px-5 py-3 text-sm font-semibold text-white disabled:opacity-50">{busy ? "Criando…" : "Criar tenant e administrador"}</button></div>
         </form>
       </section>
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6"><div className="mb-5 flex items-center justify-between"><div><h2 className="text-base font-semibold">Tenants cadastrados</h2><p className="mt-1 text-xs text-slate-500">{tenants.length} estabelecimento(s)</p></div></div>{loading ? <p className="py-8 text-center text-sm text-slate-500">Carregando…</p> : tenants.length === 0 ? <p className="py-8 text-center text-sm text-slate-500">Nenhum tenant disponível.</p> : <div className="overflow-x-auto"><table className="w-full min-w-[650px] text-left"><thead><tr className="border-b border-slate-100 text-[10px] uppercase tracking-wider text-slate-400"><th className="pb-3">Estabelecimento</th><th className="pb-3">Vertical</th><th className="pb-3">Módulos</th><th className="pb-3">Estado</th></tr></thead><tbody>{tenants.map((tenant) => <tr key={tenant.id} className="border-b border-slate-50 last:border-0"><td className="py-4"><p className="text-sm font-semibold">{tenant.name}</p><p className="font-mono text-[10px] text-slate-400">{tenant.slug}</p></td><td className="py-4 text-sm">{tenant.vertical_type === "PETSHOP" ? "Pet Shop" : "Barbearia"}</td><td className="py-4 text-xs text-slate-600">{Object.entries(tenant.enabled_modules).filter(([, enabled]) => enabled).map(([module]) => module.replaceAll("_", " ")).join(", ") || "Core"}</td><td className="py-4 text-xs">{tenant.is_active ? "Ativo" : "Inativo"}</td></tr>)}</tbody></table></div>}</section>
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6"><div className="mb-5 flex items-center justify-between"><div><h2 className="text-base font-semibold">Tenants cadastrados</h2><p className="mt-1 text-xs text-slate-500">{tenants.length} estabelecimento(s). Para excluir, desative primeiro.</p></div></div>{loading ? <p className="py-8 text-center text-sm text-slate-500">Carregando…</p> : tenants.length === 0 ? <p className="py-8 text-center text-sm text-slate-500">Nenhum tenant disponível.</p> : <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left"><thead><tr className="border-b border-slate-100 text-[10px] uppercase tracking-wider text-slate-400"><th className="pb-3">Estabelecimento</th><th className="pb-3">Vertical</th><th className="pb-3">Módulos</th><th className="pb-3">Estado</th><th className="pb-3 text-right">Ações</th></tr></thead><tbody>{tenants.map((tenant) => <Fragment key={tenant.id}><tr className="border-b border-slate-50 last:border-0"><td className="py-4"><p className="text-sm font-semibold">{tenant.name}</p><p className="font-mono text-[10px] text-slate-400">{tenant.slug}</p></td><td className="py-4 text-sm">{tenant.vertical_type === "PETSHOP" ? "Pet Shop" : "Barbearia"}</td><td className="py-4 text-xs text-slate-600">{Object.entries(tenant.enabled_modules).filter(([, enabled]) => enabled).map(([module]) => module.replaceAll("_", " ")).join(", ") || "Core"}</td><td className="py-4 text-xs">{tenant.is_active ? "Ativo" : <span className="font-semibold text-amber-800">Inativo</span>}</td><td className="py-4 text-right"><div className="flex flex-wrap justify-end gap-3">{tenant.is_active ? <button disabled={blocked || rowBusy === tenant.id} onClick={() => openAction(tenant.id, "deactivate")} className="text-xs font-semibold text-amber-800 disabled:opacity-50">Desativar</button> : <><button disabled={blocked || rowBusy === tenant.id} onClick={() => void changeStatus(tenant, true)} className="text-xs font-semibold text-blue-700 disabled:opacity-50">Reativar</button><button disabled={blocked || rowBusy === tenant.id} onClick={() => openAction(tenant.id, "delete")} className="text-xs font-semibold text-rose-700 disabled:opacity-50">Excluir</button></>}</div></td></tr>{action?.id === tenant.id && <tr className="border-b border-slate-50"><td colSpan={5} className="pb-4">{action.kind === "deactivate" ? <div className="rounded-xl border border-amber-200 bg-amber-50 p-4"><p className="text-sm font-semibold text-amber-900">Desativar {tenant.name}?</p><p className="mt-1 text-xs leading-5 text-amber-900">Os funcionários deixam de acessar o portal e a IA para de responder no WhatsApp. Nada é apagado e você pode reativar quando quiser.</p><div className="mt-3 flex flex-wrap gap-2"><button disabled={rowBusy === tenant.id} onClick={() => void changeStatus(tenant, false)} className="rounded-lg bg-amber-700 px-3 py-2.5 text-xs font-semibold text-white disabled:opacity-60">{rowBusy === tenant.id ? "Desativando…" : "Desativar"}</button><button onClick={() => setAction(null)} className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-xs font-semibold text-slate-700">Cancelar</button></div></div> : <div className="rounded-xl border border-rose-200 bg-rose-50 p-4"><p className="text-sm font-semibold text-rose-800">Excluir {tenant.name} definitivamente?</p><p className="mt-1 text-xs leading-5 text-rose-700">Remove clientes, pets, agenda, conversas, funcionários e as contas de login exclusivas deste estabelecimento, e desconecta o WhatsApp. O histórico de auditoria é mantido. Esta ação não pode ser desfeita.</p><label className="mt-3 block text-xs font-semibold text-rose-800">Digite <span className="font-mono">{tenant.slug}</span> para confirmar<input value={confirmSlug} onChange={(event) => setConfirmSlug(event.target.value)} autoComplete="off" className="mt-1.5 w-full max-w-sm rounded-xl border border-rose-200 bg-white px-3.5 py-3 text-sm font-normal text-slate-900 outline-none focus:border-rose-700" /></label><div className="mt-3 flex flex-wrap gap-2"><button disabled={rowBusy === tenant.id || confirmSlug.trim() !== tenant.slug} onClick={() => void removeTenant(tenant)} className="rounded-lg bg-rose-700 px-3 py-2.5 text-xs font-semibold text-white disabled:opacity-50">{rowBusy === tenant.id ? "Excluindo…" : "Excluir definitivamente"}</button><button onClick={() => setAction(null)} className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-xs font-semibold text-slate-700">Cancelar</button></div></div>}</td></tr>}</Fragment>)}</tbody></table></div>}</section>
     </>}</div>
   </main>;
 }

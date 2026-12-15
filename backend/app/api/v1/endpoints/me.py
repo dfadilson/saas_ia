@@ -52,6 +52,29 @@ def get_me(
                 }
             )
 
+    if "PLATFORM_OWNER" in platform_roles and user.aal == "aal2":
+        # Platform owner (with MFA) can open and switch between every active tenant as administrator.
+        own_ids = {str(item["tenant_id"]) for item in tenants}
+        all_tenants = execute_query(
+            client.table("tenants")
+            .select("id,name,timezone,vertical_type,enabled_modules")
+            .eq("is_active", True)
+            .order("name"),
+            operation="read_platform_owner_tenants",
+        )
+        tenants = [
+            {
+                "tenant_id": tenant["id"],
+                "tenant_name": tenant["name"],
+                "timezone": tenant["timezone"],
+                "role": "TENANT_ADMIN",
+                "vertical_type": tenant["vertical_type"],
+                "enabled_modules": tenant.get("enabled_modules") or {},
+                "via_platform": str(tenant["id"]) not in own_ids,
+            }
+            for tenant in all_tenants
+        ]
+
     return {
         "user_id": user.sub,
         "platform_roles": platform_roles,

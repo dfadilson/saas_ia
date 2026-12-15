@@ -135,7 +135,7 @@ export function PortalShell({ children }: Props) {
           <div className="border-t border-white/10 p-4">
             <button onClick={() => void signOut()} className="flex w-full items-center gap-3 rounded-xl p-2 text-left transition hover:bg-white/10">
               <span className="grid size-9 place-items-center rounded-full bg-[#f8fafc] text-xs font-bold text-[#0d254c]">{initials}</span>
-              <span className="min-w-0 flex-1"><span className="block truncate text-xs font-semibold text-white">{userEmail || "Conta autenticada"}</span><span className="block text-[11px] text-[#9db3d4]">{tenant?.role?.replaceAll("_", " ") ?? "Portal"}</span></span>
+              <span className="min-w-0 flex-1"><span className="block truncate text-xs font-semibold text-white">{userEmail || "Conta autenticada"}</span><span className="block text-[11px] text-[#9db3d4]">{tenant?.via_platform ? "Platform owner" : tenant?.role?.replaceAll("_", " ") ?? "Portal"}</span></span>
               <span className="text-[#9db3d4]">↪</span>
             </button>
           </div>

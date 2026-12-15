@@ -9,6 +9,7 @@ export type TenantMembership = {
   role: string;
   vertical_type: string;
   enabled_modules: Record<string, boolean>;
+  via_platform?: boolean;
 };
 
 export type TenantMember = {
@@ -89,10 +90,15 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 const tenantPath = (tenantId: string, resource: string) => `/tenants/${encodeURIComponent(tenantId)}/${resource}`;
 
+export type WhatsAppChannelStatus = { configured: boolean; status: "DISCONNECTED" | "CONNECTING" | "CONNECTED"; is_active: boolean; updated_at: string | null; provider_reachable: boolean };
+export type WhatsAppConnectResult = WhatsAppChannelStatus & { qr_code: string | null; pairing_code: string | null };
+
 export const api = {
   publicLead: (payload: Record<string, unknown>) => fetch(`${apiPrefix}/public/leads`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }).then(async (response) => { if (!response.ok) throw new ApiError(response.status, response.status === 429 ? "Muitas solicitações. Aguarde alguns minutos." : "Não foi possível enviar seus dados."); return response.json(); }),
   me: () => request<Me>("/me"),
   platformTenants: () => request<PlatformTenant[]>("/platform/tenants"),
+  setPlatformTenantActive: (tenantId: string, isActive: boolean) => request<PlatformTenant>(`/platform/tenants/${encodeURIComponent(tenantId)}`, { method: "PATCH", body: JSON.stringify({ is_active: isActive }) }),
+  deletePlatformTenant: (tenantId: string, confirmSlug: string) => request<void>(`/platform/tenants/${encodeURIComponent(tenantId)}?confirm_slug=${encodeURIComponent(confirmSlug)}`, { method: "DELETE" }),
   createPlatformTenant: (payload: Record<string, unknown>) => request<Record<string, unknown>>("/platform/tenants", { method: "POST", body: JSON.stringify(payload) }),
   platformLeads: () => request<PlatformLead[]>("/platform/leads"),
   updatePlatformLead: (leadId: string, status: PlatformLead["status"]) => request<PlatformLead>(`/platform/leads/${encodeURIComponent(leadId)}`, { method: "PATCH", body: JSON.stringify({ status }) }),
@@ -129,6 +135,9 @@ export const api = {
   messages: (tenantId: string, conversationId: string) => request<ChatMessage[]>(`${tenantPath(tenantId, `conversations/${encodeURIComponent(conversationId)}/messages`)}`),
   handoff: (tenantId: string, conversationId: string) => request<void>(`${tenantPath(tenantId, `conversations/${encodeURIComponent(conversationId)}/handoff`)}`, { method: "POST" }),
   resumeAi: (tenantId: string, conversationId: string) => request<void>(`${tenantPath(tenantId, `conversations/${encodeURIComponent(conversationId)}/resume-ai`)}`, { method: "POST" }),
+  whatsappChannel: (tenantId: string) => request<WhatsAppChannelStatus>(tenantPath(tenantId, "whatsapp/channel")),
+  connectWhatsapp: (tenantId: string) => request<WhatsAppConnectResult>(tenantPath(tenantId, "whatsapp/channel/connect"), { method: "POST" }),
+  disconnectWhatsapp: (tenantId: string) => request<WhatsAppChannelStatus>(tenantPath(tenantId, "whatsapp/channel/disconnect"), { method: "POST" }),
   reply: (tenantId: string, conversationId: string, text: string) => request<{ status: string }>(`${tenantPath(tenantId, `conversations/${encodeURIComponent(conversationId)}/messages`)}`, { method: "POST", body: JSON.stringify({ text }) }),
   knowledge: (tenantId: string) => request<KnowledgeEntry[]>(tenantPath(tenantId, "knowledge-base")),
   createKnowledge: (tenantId: string, payload: Record<string, unknown>) => request<KnowledgeEntry>(tenantPath(tenantId, "knowledge-base"), { method: "POST", body: JSON.stringify(payload) }),

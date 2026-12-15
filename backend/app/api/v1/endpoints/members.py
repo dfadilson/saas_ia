@@ -203,15 +203,21 @@ async def delete_member(
     """Remove a staff member from this tenant.
 
     The login account is removed too, but only when it belongs to no other tenant.
-    Tenant administrators and platform users stay protected, as for other member operations.
+    Tenant administrators can only be removed by a platform owner, and never the last active one.
+    Platform users stay protected, as for other member operations.
     """
     if member_user_id == actor.sub:
         raise HTTPException(status_code=403, detail="Você não pode excluir a própria conta.")
     context = member_actor.context
-    target = _guard_protected_target(admin, tenant_id, member_user_id)
+    target = _guard_protected_target(admin, tenant_id, member_user_id, allow_tenant_admin=member_actor.is_platform_owner)
     # Tenant staff act with their own JWT so RLS stays a second barrier; only a platform owner uses the service client.
     database = admin if member_actor.is_platform_owner else client
     tenant_key, user_key = str(context.tenant_id), str(member_user_id)
+
+    if target["role"] == "TENANT_ADMIN" and target["is_active"]:
+        active_admins = execute_query(admin.table("tenant_memberships").select("user_id").eq("tenant_id", tenant_key).eq("role", "TENANT_ADMIN").eq("is_active", True), operation="count_active_tenant_admins")
+        if not any(str(row["user_id"]) != user_key for row in active_admins):
+            raise HTTPException(status_code=409, detail="O estabelecimento precisa manter ao menos um administrador ativo. Crie ou ative outro administrador antes de excluir este.")
 
     professionals = execute_query(database.table("professionals").select("id").eq("tenant_id", tenant_key).eq("user_id", user_key), operation="resolve_member_professional")
     if professionals:
