@@ -6,6 +6,7 @@ from supabase import Client
 
 from app.api.v1.schemas import PetCreate, PetRead
 from app.core.database import execute_query
+from app.services.pet_names import pick_pet
 from app.security.auth import (
     TenantContext,
     get_authenticated_supabase,
@@ -59,6 +60,9 @@ def create_pet(
             raise HTTPException(status_code=422, detail="Breed is unavailable for this tenant")
         if payload.size is None:
             row["size"] = breeds[0]["default_size"]
+    owned = execute_query(client.table("pets").select("id,name").eq("tenant_id", str(context.tenant_id)).eq("customer_id", str(payload.customer_id)), operation="check_duplicate_pet")
+    if pick_pet(owned, payload.name) is not None:
+        raise HTTPException(status_code=409, detail="Este cliente já tem um pet com esse nome.")
     result = execute_query(
         client.table("pets")
         .insert(row)
