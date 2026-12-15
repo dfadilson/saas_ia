@@ -147,7 +147,9 @@ async def put_breed_service_rule(
     user: AuthenticatedUser = Depends(get_current_user), client: Client = Depends(get_authenticated_supabase),
 ) -> dict[str, Any]:
     row = {**payload.model_dump(mode="json"), "tenant_id": str(context.tenant_id), "breed_id": str(breed_id)}
-    rows = execute_query(client.table("breed_service_rules").upsert(row, on_conflict="breed_id,service_id").select("id,tenant_id,breed_id,service_id,custom_duration_minutes,custom_price,notes_for_ai"), operation="upsert_breed_service_rule")
+    if not payload.is_applicable:
+        row["custom_price"] = row["custom_duration_minutes"] = None  # a service that does not apply to this breed has no price or duration
+    rows = execute_query(client.table("breed_service_rules").upsert(row, on_conflict="breed_id,service_id").select("id,tenant_id,breed_id,service_id,custom_duration_minutes,custom_price,notes_for_ai,is_applicable"), operation="upsert_breed_service_rule")
     result = rows[0]
     await record_audit_log(tenant_id=context.tenant_id, actor_user_id=user.sub, action="breed_service_rule.upsert", resource_type="breed_service_rule", resource_id=UUID(result["id"]))
     return result
@@ -161,7 +163,7 @@ def list_tenant_breed_service_rules(
     client: Client = Depends(get_authenticated_supabase),
 ) -> list[dict[str, Any]]:
     query = client.table("breed_service_rules").select(
-        "id,tenant_id,breed_id,service_id,custom_duration_minutes,custom_price,notes_for_ai"
+        "id,tenant_id,breed_id,service_id,custom_duration_minutes,custom_price,notes_for_ai,is_applicable"
     ).eq("tenant_id", str(context.tenant_id))
     if service_id is not None:
         query = query.eq("service_id", str(service_id))
@@ -174,7 +176,7 @@ def list_breed_service_rules(
     _role: TenantContext = Depends(require_roles({"TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "PROFESSIONAL"})),
     client: Client = Depends(get_authenticated_supabase),
 ) -> list[dict[str, Any]]:
-    return execute_query(client.table("breed_service_rules").select("id,tenant_id,breed_id,service_id,custom_duration_minutes,custom_price,notes_for_ai").eq("tenant_id", str(context.tenant_id)).eq("breed_id", str(breed_id)), operation="list_breed_service_rules")
+    return execute_query(client.table("breed_service_rules").select("id,tenant_id,breed_id,service_id,custom_duration_minutes,custom_price,notes_for_ai,is_applicable").eq("tenant_id", str(context.tenant_id)).eq("breed_id", str(breed_id)), operation="list_breed_service_rules")
 
 
 @breed_router.delete("/{breed_id}/service-rules/{service_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -234,7 +236,7 @@ def internal_catalog(
     services = execute_query(client.table("services").select("id,name,description,duration_minutes,price_cents,is_active").eq("tenant_id", str(tenant_id)).eq("is_active", True).order("name"), operation="internal_catalog_services")
     variants = execute_query(client.table("service_variants").select("service_id,pet_size,price,duration_minutes,is_active").eq("tenant_id", str(tenant_id)).eq("is_active", True), operation="internal_catalog_variants")
     breeds = execute_query(client.table("tenant_breeds").select("id,name,species,default_size,coat_type,notes").eq("tenant_id", str(tenant_id)).eq("is_active", True).order("name"), operation="internal_catalog_breeds")
-    rules = execute_query(client.table("breed_service_rules").select("breed_id,service_id,custom_duration_minutes,custom_price,notes_for_ai").eq("tenant_id", str(tenant_id)), operation="internal_catalog_rules")
+    rules = execute_query(client.table("breed_service_rules").select("breed_id,service_id,custom_duration_minutes,custom_price,notes_for_ai,is_applicable").eq("tenant_id", str(tenant_id)), operation="internal_catalog_rules")
     service_ids = {row["id"] for row in services}
     breed_ids = {row["id"] for row in breeds}
     variants = [row for row in variants if row["service_id"] in service_ids]

@@ -112,6 +112,7 @@ class WhatsAppAgent:
         system_instruction = " ".join((
             f"Você atende clientes de um {business_label}. Responda em português natural, cordial e objetivo.",
             "Use exclusivamente informações retornadas pelas ferramentas e dados aprovados do tenant. Nunca invente preços, horários, disponibilidade ou políticas.",
+            "Só informe preço ou duração depois de consultar quote_service para o pet em questão. Se o resultado disser que o serviço não se aplica à raça ou está indisponível, diga isso com clareza e sugira outro serviço; nunca estime um valor. Formate para WhatsApp: use apenas um asterisco para negrito (*texto*) e nunca dois (**texto**).",
             "Para resolver datas relativas como 'hoje', 'amanhã' ou dias da semana ('quarta'), use sempre 'current_datetime_local' e 'current_weekday_local' do contexto e envie a data exata no formato YYYY-MM-DD para check_availability.",
             f"Peça confirmação explícita do {customer_label}; efetive agendamento somente após uma mensagem posterior afirmativa.",
             "Neste estabelecimento, não solicite nome nem dados de pet." if not pet_business else "Todo pet pertence ao tutor desta conversa. Se 'pets' do contexto estiver vazio, pergunte o nome do pet, se é cachorro ou gato e a raça, e registre com upsert_customer_and_pet antes de consultar preço ou horário. Se o cliente citar um pet que já está em 'pets', use exatamente esse nome e não cadastre outro. Confirme qual pet será atendido antes de propor um agendamento.",

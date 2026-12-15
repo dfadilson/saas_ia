@@ -106,10 +106,11 @@ class BreedRuleUpsert(StrictModel):
     custom_duration_minutes: int | None = Field(default=None, gt=0, le=1440)
     custom_price: Decimal | None = Field(default=None, ge=0, le=Decimal("99999999.99"))
     notes_for_ai: str | None = Field(default=None, max_length=2000)
+    is_applicable: bool = True
 
     @model_validator(mode="after")
     def require_override(self) -> "BreedRuleUpsert":
-        if self.custom_duration_minutes is None and self.custom_price is None and self.notes_for_ai is None:
+        if self.is_applicable and self.custom_duration_minutes is None and self.custom_price is None and self.notes_for_ai is None:
             raise ValueError("At least one rule field is required")
         return self
 

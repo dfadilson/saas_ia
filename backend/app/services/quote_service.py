@@ -41,6 +41,8 @@ def resolve_quote_values(
     service_id = UUID(str(service["id"]))
     if service.get("is_active") is not True:
         return ServiceQuote(False, service_id, reason="Service is paused")
+    if breed_rule and breed_rule.get("is_applicable") is False:
+        return ServiceQuote(False, service_id, pet_size=pet_size, reason="Serviço não se aplica a esta raça")
     if variant and variant.get("is_active") is not True:
         return ServiceQuote(False, service_id, pet_size=pet_size, reason="Service is unavailable for this pet size")
 
@@ -105,6 +107,6 @@ def quote_service(
     variant = by_size.get(size) or by_size.get("ALL")
     rule = None
     if breed_id:
-        rules = client.table("breed_service_rules").select("custom_duration_minutes,custom_price,notes_for_ai").eq("tenant_id", tenant).eq("breed_id", str(breed_id)).eq("service_id", str(service_id)).limit(1).execute().data or []
+        rules = client.table("breed_service_rules").select("custom_duration_minutes,custom_price,notes_for_ai,is_applicable").eq("tenant_id", tenant).eq("breed_id", str(breed_id)).eq("service_id", str(service_id)).limit(1).execute().data or []
         rule = rules[0] if rules else None
     return resolve_quote_values(service=services[0], variant=variant, breed_rule=rule, pet_size=None if size == "ALL" else size)
