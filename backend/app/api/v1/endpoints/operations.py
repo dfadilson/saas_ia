@@ -4,12 +4,46 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from supabase import Client
 
-from app.api.v1.schemas import BusinessHoursReplace, ProfessionalCreate
+from app.api.v1.schemas import BusinessHoursReplace, ProfessionalCreate, TenantSettingsUpdate
 from app.core.audit import record_audit_log
 from app.core.database import execute_query
+from app.core.supabase import get_service_supabase_client
 from app.security.auth import AuthenticatedUser, TenantContext, get_authenticated_supabase, get_current_user, require_roles, require_tenant_admin_mfa
 
 router = APIRouter(prefix="/tenants/{tenant_id}", tags=["operations"])
+
+
+_SETTINGS_COLUMNS = "ai_auto_resume_minutes,appointment_buffer_minutes"
+
+
+@router.get("/settings")
+def get_tenant_settings(
+    tenant_id: UUID,
+    context: TenantContext = Depends(require_roles({"TENANT_ADMIN", "MANAGER", "RECEPTIONIST"})),
+    service: Client = Depends(get_service_supabase_client),
+) -> dict[str, Any]:
+    # The tenants table is not writable/readable by staff roles directly; access is gated by role and filtered by the validated tenant.
+    rows = execute_query(service.table("tenants").select(_SETTINGS_COLUMNS).eq("id", str(context.tenant_id)).limit(1), operation="get_tenant_settings")
+    if not rows:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    return rows[0]
+
+
+@router.patch("/settings")
+async def update_tenant_settings(
+    tenant_id: UUID,
+    payload: TenantSettingsUpdate,
+    context: TenantContext = Depends(require_roles({"TENANT_ADMIN", "MANAGER"})),
+    _mfa: TenantContext = Depends(require_tenant_admin_mfa()),
+    user: AuthenticatedUser = Depends(get_current_user),
+    service: Client = Depends(get_service_supabase_client),
+) -> dict[str, Any]:
+    changes = payload.model_dump(exclude_unset=True)
+    rows = execute_query(service.table("tenants").update(changes).eq("id", str(context.tenant_id)).select(_SETTINGS_COLUMNS), operation="update_tenant_settings")
+    if not rows:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    await record_audit_log(tenant_id=context.tenant_id, actor_user_id=user.sub, action="tenant.settings.update", resource_type="tenant", resource_id=context.tenant_id, metadata={"fields": sorted(changes)})
+    return rows[0]
 
 
 @router.get("/professionals")

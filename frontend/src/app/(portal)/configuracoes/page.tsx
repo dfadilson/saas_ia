@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
+import { api } from "@/lib/api";
 import { createClient } from "@/lib/supabase/client";
 import { PageTitle, Panel } from "@/components/page-title";
 import { usePortal } from "@/components/portal-context";
@@ -155,9 +156,82 @@ export default function SettingsPage() {
             </p>
           )}
         </Panel>
+        <AssistantSettingsPanel />
         <WhatsAppConnectionPanel />
       </div>
     </>
+  );
+}
+
+const resumeOptions: { value: string; label: string }[] = [
+  { value: "", label: "Nunca reativar automaticamente" },
+  { value: "10", label: "Após 10 minutos sem atividade" },
+  { value: "30", label: "Após 30 minutos sem atividade" },
+  { value: "1440", label: "Após 24 horas sem atividade" },
+];
+
+function AssistantSettingsPanel() {
+  const { tenant } = usePortal();
+  const canManage = tenant ? ["TENANT_ADMIN", "MANAGER"].includes(tenant.role) : false;
+  const [resume, setResume] = useState("");
+  const [buffer, setBuffer] = useState("10");
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: "saved" | "error"; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!tenant) return;
+    let active = true;
+    api.tenantSettings(tenant.tenant_id).then((settings) => {
+      if (!active) return;
+      setResume(settings.ai_auto_resume_minutes ? String(settings.ai_auto_resume_minutes) : "");
+      setBuffer(String(settings.appointment_buffer_minutes));
+      setLoaded(true);
+    }).catch((cause: unknown) => {
+      if (active) setFeedback({ kind: "error", text: cause instanceof Error ? cause.message : "Não foi possível carregar as configurações." });
+    });
+    return () => { active = false; };
+  }, [tenant]);
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!tenant || !canManage) return;
+    const minutes = Number(buffer);
+    if (!Number.isInteger(minutes) || minutes < 0 || minutes > 120) {
+      setFeedback({ kind: "error", text: "O intervalo deve ser um número inteiro entre 0 e 120 minutos." });
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await api.updateTenantSettings(tenant.tenant_id, { ai_auto_resume_minutes: resume ? Number(resume) : null, appointment_buffer_minutes: minutes });
+      setFeedback({ kind: "saved", text: "Configurações salvas." });
+    } catch (cause) {
+      setFeedback({ kind: "error", text: cause instanceof Error ? cause.message : "Não foi possível salvar." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!tenant || !canManage) return null;
+  const field = "mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-sm outline-none focus:border-blue-700 disabled:opacity-60";
+  return (
+    <Panel title="Atendimento e agenda" subtitle="Reativação da IA e intervalo entre clientes">
+      <form onSubmit={save} className="space-y-4">
+        <label className="block text-xs font-semibold">Reativar a IA em conversas com atendimento humano
+          <select disabled={!loaded || busy} className={field} value={resume} onChange={(event) => { setResume(event.target.value); setFeedback(null); }}>
+            {resumeOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </select>
+          <span className="mt-1 block text-[11px] font-normal leading-5 text-slate-500">Vale para conversas sem nenhuma mensagem pelo prazo escolhido: quando o cliente escrever de novo, a IA volta a responder.</span>
+        </label>
+        <label className="block text-xs font-semibold">Intervalo entre clientes (minutos)
+          <input type="number" min={0} max={120} disabled={!loaded || busy} className={field} value={buffer} onChange={(event) => { setBuffer(event.target.value); setFeedback(null); }} />
+          <span className="mt-1 block text-[11px] font-normal leading-5 text-slate-500">Tempo reservado após cada atendimento para atrasos. Ex.: cliente das 14h às 15h com 10 minutos libera o próximo às 15h10.</span>
+        </label>
+        <button disabled={!loaded || busy} className="rounded-xl bg-blue-800 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50">{busy ? "Salvando..." : "Salvar configurações"}</button>
+        {feedback && <p role={feedback.kind === "error" ? "alert" : "status"} className={`rounded-lg p-3 text-sm ${feedback.kind === "error" ? "bg-rose-50 text-rose-800" : "bg-blue-50 text-blue-800"}`}>{feedback.text}</p>}
+      </form>
+    </Panel>
   );
 }
 

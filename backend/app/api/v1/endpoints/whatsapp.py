@@ -14,6 +14,7 @@ from app.core.audit import record_audit_log
 from app.core.database import execute_query
 from app.core.supabase import get_service_supabase_client
 from app.services.ai_agent import PetShopAIAgent
+from app.services.ai_resume import should_auto_resume
 from app.integrations.whatsapp.agent import process_customer_message
 from app.integrations.whatsapp.evolution import CONNECTION_STATE_TO_STATUS, EvolutionAPIAdapter
 from app.security.auth import AuthenticatedUser, TenantContext, get_authenticated_supabase, get_current_user, require_roles
@@ -47,6 +48,24 @@ async def _send_and_store(client: Any, adapter: EvolutionAPIAdapter, channel: di
         "tenant_id": channel["tenant_id"], "conversation_id": conversation["id"],
         "direction": "OUTBOUND", "sender_type": sender, "content": text,
     }), operation="persist_whatsapp_reply")
+
+
+async def _maybe_auto_resume(service: Client, tenant_id: str, conversation: dict[str, Any]) -> bool:
+    """Return an idle human-handoff chat to the AI when the establishment enabled auto-resume (tenant-filtered queries)."""
+    tenant = await asyncio.to_thread(execute_query, service.table("tenants").select("ai_auto_resume_minutes").eq("id", tenant_id).limit(1), operation="whatsapp_auto_resume_setting")
+    minutes = tenant[0].get("ai_auto_resume_minutes") if tenant else None
+    if not minutes:
+        return False
+    # The newest message is the inbound one just stored; the one before it is the last real activity.
+    rows = await asyncio.to_thread(execute_query, service.table("messages").select("created_at").eq("tenant_id", tenant_id).eq("conversation_id", conversation["id"]).order("created_at", desc=True).limit(2), operation="whatsapp_auto_resume_activity")
+    if len(rows) < 2:
+        return False
+    last = datetime.fromisoformat(str(rows[1]["created_at"]).replace("Z", "+00:00"))
+    if not should_auto_resume(int(minutes), last, datetime.now(UTC)):
+        return False
+    await asyncio.to_thread(execute_query, service.table("conversations").update({"mode": "AI_ACTIVE", "assigned_user_id": None}).eq("tenant_id", tenant_id).eq("id", conversation["id"]), operation="whatsapp_auto_resume")
+    await asyncio.to_thread(execute_query, service.table("audit_logs").insert({"tenant_id": tenant_id, "actor_type": "SYSTEM", "action": "whatsapp.auto_resume_ai", "resource_type": "conversation", "resource_id": conversation["id"], "metadata": {"idle_minutes": int(minutes)}}), operation="audit_whatsapp_auto_resume")
+    return True
 
 
 @router.post("/webhooks/evolution")
@@ -121,6 +140,8 @@ async def evolution_webhook(request: Request, provider: str = "evolution", x_web
         if not inserted:
             continue
         processed += 1
+        if conversation["mode"] == "HUMAN_HANDOFF" and await _maybe_auto_resume(service, channel["tenant_id"], conversation):
+            conversation = {**conversation, "mode": "AI_ACTIVE", "assigned_user_id": None}
         if conversation["mode"] != "AI_ACTIVE":
             continue
         reply, handoff = await process_customer_message(tenant_id=UUID(channel["tenant_id"]), conversation=conversation, text=message.text_content, agent=PetShopAIAgent())
@@ -198,6 +219,12 @@ async def reply_to_conversation(tenant_id: UUID, conversation_id: UUID, payload:
     channel = execute_query(client.table("whatsapp_channels").select("id,tenant_id,instance_name").eq("tenant_id", str(context.tenant_id)).eq("id", conversation[0]["channel_id"]).eq("is_active", True).limit(1), operation="resolve_human_channel")
     if not channel: raise HTTPException(409, "WhatsApp channel is unavailable")
     adapter = EvolutionAPIAdapter()
-    await _send_and_store(client, adapter, channel[0], conversation[0], text, "HUMAN_AGENT")
+    try:
+        await _send_and_store(client, adapter, channel[0], conversation[0], text, "HUMAN_AGENT")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("whatsapp_staff_reply_failed error_type=%s", type(exc).__name__)
+        raise HTTPException(503, "Não foi possível enviar a mensagem: o WhatsApp está indisponível no momento. Tente novamente em instantes.") from None
     await record_audit_log(tenant_id=context.tenant_id, actor_user_id=user.sub, action="whatsapp.reply", resource_type="conversation", resource_id=conversation_id)
     return {"status": "sent"}

@@ -10,6 +10,21 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class TenantSettingsUpdate(StrictModel):
+    ai_auto_resume_minutes: int | None = None
+    appointment_buffer_minutes: int | None = Field(default=None, ge=0, le=120)
+
+    @model_validator(mode="after")
+    def validate_settings(self) -> "TenantSettingsUpdate":
+        if not self.model_fields_set:
+            raise ValueError("At least one setting must be provided")
+        if self.ai_auto_resume_minutes not in (None, 10, 30, 1440):
+            raise ValueError("ai_auto_resume_minutes must be 10, 30, 1440 or null")
+        if "appointment_buffer_minutes" in self.model_fields_set and self.appointment_buffer_minutes is None:
+            raise ValueError("appointment_buffer_minutes cannot be null")
+        return self
+
+
 class ServiceCreate(StrictModel):
     name: str = Field(min_length=1, max_length=160)
     description: str | None = Field(default=None, max_length=4000)
