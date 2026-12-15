@@ -1,6 +1,8 @@
 """Tenant staff provisioning and password administration."""
 import asyncio
+import logging
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -12,7 +14,9 @@ from app.core.audit import record_audit_log
 from app.core.database import execute_query
 from app.core.supabase import get_service_supabase_client
 from app.security.auth import AuthenticatedUser, TenantContext, get_authenticated_supabase, get_current_user, get_platform_roles
+from app.services.scheduling import BLOCKING_STATUSES
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/tenants/{tenant_id}/members", tags=["tenant-members"])
 
 @dataclass(frozen=True)
@@ -185,3 +189,74 @@ async def reset_member_password(
     except Exception:
         raise HTTPException(status_code=503, detail="Não foi possível redefinir a senha") from None
     await record_audit_log(tenant_id=tenant_id, actor_user_id=actor.sub, action="MEMBER_PASSWORD_RESET", resource_type="tenant_membership", resource_id=member_user_id, metadata={"member_tenant_id": str(context.tenant_id)})
+
+
+@router.delete("/{member_user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_member(
+    tenant_id: UUID,
+    member_user_id: UUID,
+    member_actor: MemberActor = Depends(get_member_actor),
+    actor: AuthenticatedUser = Depends(get_current_user),
+    client: Client = Depends(get_authenticated_supabase),
+    admin: Client = Depends(get_service_supabase_client),
+) -> None:
+    """Remove a staff member from this tenant.
+
+    The login account is removed too, but only when it belongs to no other tenant.
+    Tenant administrators and platform users stay protected, as for other member operations.
+    """
+    if member_user_id == actor.sub:
+        raise HTTPException(status_code=403, detail="Você não pode excluir a própria conta.")
+    context = member_actor.context
+    target = _guard_protected_target(admin, tenant_id, member_user_id)
+    # Tenant staff act with their own JWT so RLS stays a second barrier; only a platform owner uses the service client.
+    database = admin if member_actor.is_platform_owner else client
+    tenant_key, user_key = str(context.tenant_id), str(member_user_id)
+
+    professionals = execute_query(database.table("professionals").select("id").eq("tenant_id", tenant_key).eq("user_id", user_key), operation="resolve_member_professional")
+    if professionals:
+        upcoming = execute_query(
+            database.table("appointments").select("id").eq("tenant_id", tenant_key)
+            .in_("professional_id", [row["id"] for row in professionals])
+            .in_("status", list(BLOCKING_STATUSES))
+            .gte("ends_at", datetime.now(UTC).isoformat())
+            .limit(1),
+            operation="check_member_upcoming_appointments",
+        )
+        if upcoming:
+            raise HTTPException(status_code=409, detail="Este profissional tem agendamentos futuros. Cancele ou remaneje esses agendamentos antes de excluir.")
+    pickups = execute_query(database.table("pickup_deliveries").select("id,status").eq("tenant_id", tenant_key).eq("driver_user_id", user_key), operation="check_member_open_pickups")
+    if any(row["status"] not in {"DELIVERED", "CANCELED"} for row in pickups):
+        raise HTTPException(status_code=409, detail="Este motorista tem entregas em andamento. Conclua ou reatribua essas entregas antes de excluir.")
+
+    other_memberships = execute_query(admin.table("tenant_memberships").select("tenant_id").eq("user_id", user_key), operation="check_member_other_tenants")
+    remove_auth_account = all(str(row["tenant_id"]) == tenant_key for row in other_memberships)
+    email: str | None = None
+    try:
+        response = await asyncio.to_thread(admin.auth.admin.get_user_by_id, user_key)
+        auth_user = getattr(response, "user", None) or getattr(getattr(response, "data", None), "user", None)
+        email = getattr(auth_user, "email", None)
+    except Exception:
+        email = None
+
+    if professionals:
+        # Past appointments keep their professional reference; the record just stops being bookable.
+        execute_query(database.table("professionals").update({"is_active": False, "user_id": None}).eq("tenant_id", tenant_key).eq("user_id", user_key), operation="retire_member_professional")
+    execute_query(database.table("tenant_memberships").delete().eq("tenant_id", tenant_key).eq("user_id", user_key), operation="delete_tenant_member")
+    # RLS can turn a denied delete into a silent no-op, so confirm the membership is really gone.
+    if execute_query(admin.table("tenant_memberships").select("id").eq("tenant_id", tenant_key).eq("user_id", user_key).limit(1), operation="verify_tenant_member_deleted"):
+        raise HTTPException(status_code=403, detail="Não foi possível excluir este funcionário.")
+    await record_audit_log(
+        tenant_id=tenant_id,
+        actor_user_id=actor.sub,
+        action="tenant_member.delete",
+        resource_type="tenant_membership",
+        resource_id=UUID(str(target["id"])),
+        metadata={"member_user_id": user_key, "email": email, "role": target["role"], "auth_account_removed": remove_auth_account},
+    )
+    if remove_auth_account:
+        try:
+            await asyncio.to_thread(admin.auth.admin.delete_user, user_key)
+        except Exception as exc:
+            # Access is already gone with the membership; never surface provider details.
+            logger.warning("member_auth_account_removal_failed error_type=%s", type(exc).__name__)

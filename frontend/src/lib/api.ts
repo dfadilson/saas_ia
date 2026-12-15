@@ -101,6 +101,7 @@ export const api = {
   createMember: (tenantId: string, payload: { username: string; password: string; display_name: string; role: TenantMember["role"] }) => request<TenantMember>(tenantPath(tenantId, "members"), { method: "POST", body: JSON.stringify(payload) }),
   resetMemberPassword: (tenantId: string, userId: string, password: string) => request<void>(`${tenantPath(tenantId, `members/${encodeURIComponent(userId)}/reset-password`)}`, { method: "POST", body: JSON.stringify({ password }) }),
   updateMember: (tenantId: string, userId: string, patch: Partial<Pick<TenantMember, "role" | "is_active">>) => request<TenantMember>(`${tenantPath(tenantId, "members")}/${encodeURIComponent(userId)}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  deleteMember: (tenantId: string, userId: string) => request<void>(`${tenantPath(tenantId, "members")}/${encodeURIComponent(userId)}`, { method: "DELETE" }),
   appointments: (tenantId: string, date: string) => request<Appointment[]>(`${tenantPath(tenantId, "appointments")}?date=${encodeURIComponent(date)}`),
   updateAppointmentStatus: (tenantId: string, appointmentId: string, status: string) => request<Record<string, string>>(`${tenantPath(tenantId, `appointments/${encodeURIComponent(appointmentId)}/status`)}`, { method: "PATCH", body: JSON.stringify({ status }) }),
   createAppointment: (tenantId: string, payload: Record<string, unknown>) => request<Appointment>(tenantPath(tenantId, "appointments"), { method: "POST", body: JSON.stringify(payload) }),

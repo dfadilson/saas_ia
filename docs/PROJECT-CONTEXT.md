@@ -98,7 +98,11 @@ As chamadas do frontend ao FastAPI passam pelo Route Handler interno `/api-proxy
 
 A vitrine coleta leads comerciais em `platform_leads` sob RLS, com limite de até cinco envios por IP em 15 minutos. O banco guarda somente um fingerprint HMAC do IP; webhook externo é opcional e não impede a persistência quando indisponível. Dados comerciais devem ter retenção, acesso e aviso de privacidade definidos antes de operação em escala.
 
+O rodapé da vitrine exibe o botão do Instagram somente quando `NEXT_PUBLIC_INSTAGRAM_URL` contém uma URL `https://instagram.com/...` ou `https://www.instagram.com/...`. Por ser variável `NEXT_PUBLIC_*`, o valor é embutido no build: defina-o como build arg no EasyPanel e refaça o deploy para publicar ou trocar o link.
+
 Contas de equipe são provisionadas diretamente no Supabase Auth com login no domínio `@iadeveloper.cloud` e senha inicial entregue fora do sistema. Gerentes e administradores podem gerir papéis locais e redefinir senhas de funcionários do próprio tenant; `TENANT_ADMIN` e usuários de plataforma ficam ocultos/protegidos contra gestão tenant-local. Senhas nunca entram em auditoria ou logs. Os painéis globais de leads e monitoramento exigem `PLATFORM_OWNER` com AAL2.
+
+A exclusão de funcionário (`DELETE /tenants/{tenant_id}/members/{user_id}`) é permitida a `TENANT_ADMIN` e `MANAGER` (e ao `PLATFORM_OWNER` com AAL2), nunca sobre a própria conta, sobre `TENANT_ADMIN` ou sobre usuários de plataforma. Profissional com agendamentos ativos que ainda não terminaram e motorista com entregas em andamento bloqueiam a exclusão (409). O gerente age com o próprio JWT, de modo que a RLS continua como segunda barreira; só o dono da plataforma usa o service client. O registro do profissional é desativado e desvinculado do login, preservando o histórico de agendamentos. A conta de login só é removida do Supabase Auth quando o usuário não tem vínculo com nenhum outro estabelecimento. A operação gera `tenant_member.delete` na auditoria, com identificador, e-mail e papel; as ações antigas do usuário permanecem em `audit_logs` com `actor_user_id` nulo, conforme o trigger append-only.
 
 ### Catálogo de serviços e raças
 
@@ -110,7 +114,7 @@ O tema escuro usa base grafite neutra: fundo `#121316`, superfícies/cards `#1A1
 
 A tela de login é neutra para qualquer segmento, sem selo restrito a pet shops, e usa o placeholder `usuario@iadeveloper.cloud`. A coluna esquerda apresenta um carrossel de três benefícios: troca automática a cada 6 segundos, pausa enquanto o ponteiro ou o foco permanece sobre o bloco e troca imediata ao clicar em uma das três bolinhas indicadoras.
 
-O item Instagram aparece na navegação principal dos estabelecimentos sem depender de `enabled_modules.instagram`. A flag continua `false` por padrão; a tela do Instagram exibe um aviso "Em breve" sobre a futura integração com o Instagram Direct e as mensagens, sem simular um canal ativo.
+O item Instagram aparece na navegação principal dos estabelecimentos sem depender de `enabled_modules.instagram`. A flag continua `false` por padrão; a tela do Instagram exibe um aviso "Em breve" sobre a futura integração com o Instagram Direct e as mensagens, sem simular um canal ativo. A aba Faturamento (`/faturamento`, visível a `TENANT_ADMIN` e `MANAGER`) segue o mesmo padrão "Em breve", sem lógica financeira, porque financeiro completo está fora do MVP.
 
 O Guia de raças usa uma lista com uma raça por linha, com Porte, Pelagem, Observações, Preço (R$) editável e botão Salvar por linha. O preço sugerido usa a variante ativa do porte da raça, a variante `ALL` ou o valor base do serviço selecionado; ao salvar, ele é persistido em `breed_service_rules.custom_price` para o serviço escolhido. As Observações continuam em `tenant_breeds.notes`. Ajustes já existentes de duração e observação para a IA (`custom_duration_minutes` e `notes_for_ai`) são preservados ao salvar o preço, e o backend expõe consulta e remoção tenant-scoped dessas regras. O agente WhatsApp continua lendo o preço pela mesma precedência de regra de raça.
 

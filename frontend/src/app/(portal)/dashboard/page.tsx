@@ -67,7 +67,7 @@ export default function DashboardPage() {
       <Metric title="Agendamentos de hoje" value={loading ? "—" : String(appointments.length)} hint="na agenda do estabelecimento" icon="▦" color="emerald" href="/agenda" />
       {tenant?.vertical_type === "PETSHOP" && tenant.enabled_modules.pickup_delivery === true && <Metric title="Leva e traz" value={loading ? "—" : String(pickups.filter((pickup) => !["DELIVERED", "CANCELED"].includes(pickup.status)).length)} hint="entregas em andamento" icon="↗" color="blue" href="/leva-e-traz" />}
       {tenant && ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST"].includes(tenant.role) && <Metric title="Conversas WhatsApp" value={loading ? "—" : String(conversations.length)} hint="atendidas por IA e equipe" icon="◉" color="violet" href="/whatsapp" />}
-      {tenant && ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST"].includes(tenant.role) && <Metric title="Precisam de você" value={loading ? "—" : String(handoffCount)} hint="conversas em transbordo humano" icon="✦" color={handoffCount ? "amber" : "slate"} href="/whatsapp" />}
+      {tenant && ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST"].includes(tenant.role) && <Metric title="Precisam de você" value={loading ? "—" : String(handoffCount)} hint="aguardando atendimento da equipe" icon="✦" color={handoffCount ? "amber" : "slate"} href="/whatsapp" />}
     </div>
     <div className="mt-6 grid gap-5 xl:grid-cols-[1.5fr_1fr]">
       {tenant && ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "PROFESSIONAL"].includes(tenant.role) && <Panel title="Agenda do dia" subtitle={formatDateLong(new Date(), tenant?.timezone)} action={<Link href="/agenda" className="text-xs font-semibold text-blue-800 hover:text-blue-950">Ver agenda →</Link>}>
