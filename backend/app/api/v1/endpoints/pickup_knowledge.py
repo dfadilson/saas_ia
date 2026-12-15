@@ -1,0 +1,127 @@
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from supabase import Client
+
+from app.api.v1.schemas import KnowledgeApproval, KnowledgeEntryCreate, PickupUpdate
+from app.core.audit import record_audit_log
+from app.core.database import execute_query
+from app.security.auth import AuthenticatedUser, TenantContext, get_authenticated_supabase, get_current_user, require_module, require_roles, require_tenant_admin_mfa
+
+router = APIRouter(prefix="/tenants/{tenant_id}")
+PICKUP_STATUSES = {"SCHEDULED", "EN_ROUTE_PICKUP", "PICKED_UP", "AT_SHOP", "EN_ROUTE_DELIVERY", "DELIVERED", "CANCELED"}
+
+
+def _scope_pickup_query(query: Any, role: str, user_id: UUID) -> Any:
+    return query.eq("driver_user_id", str(user_id)) if role == "DRIVER" else query
+
+
+@router.get("/pickup-deliveries", tags=["pickup"])
+def list_pickups(
+    tenant_id: UUID,
+    status_filter: str | None = Query(default=None, alias="status"),
+    context: TenantContext = Depends(require_module("pickup_delivery")),
+    user: AuthenticatedUser = Depends(get_current_user),
+    client: Client = Depends(get_authenticated_supabase),
+) -> list[dict[str, Any]]:
+    if context.role not in {"TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "DRIVER"}:
+        raise HTTPException(status_code=403, detail="Insufficient role")
+    q = client.table("pickup_deliveries").select("id,tenant_id,appointment_id,driver_user_id,address_line,planned_pickup_at,planned_delivery_at,status,notes,created_at").eq("tenant_id", str(context.tenant_id))
+    q = _scope_pickup_query(q, context.role, user.sub)
+    if status_filter:
+        if status_filter not in PICKUP_STATUSES:
+            raise HTTPException(status_code=422, detail="Invalid pickup status")
+        q = q.eq("status", status_filter)
+    return execute_query(q.order("created_at"), operation="list_pickups")
+
+
+@router.patch("/pickup-deliveries/{delivery_id}", tags=["pickup"])
+async def update_pickup(
+    tenant_id: UUID,
+    delivery_id: UUID,
+    payload: PickupUpdate,
+    context: TenantContext = Depends(require_module("pickup_delivery")),
+    _admin_mfa: TenantContext = Depends(require_tenant_admin_mfa()),
+    user: AuthenticatedUser = Depends(get_current_user),
+    client: Client = Depends(get_authenticated_supabase),
+) -> dict[str, Any]:
+    if context.role not in {"TENANT_ADMIN", "MANAGER", "DRIVER"}:
+        raise HTTPException(status_code=403, detail="Insufficient role")
+    if context.role == "DRIVER":
+        if payload.driver_user_id is not None:
+            raise HTTPException(status_code=403, detail="Drivers cannot reassign deliveries")
+        if payload.status not in PICKUP_STATUSES:
+            raise HTTPException(status_code=422, detail="Invalid pickup status")
+        q = client.table("pickup_deliveries").select("id,driver_user_id,status").eq("tenant_id", str(context.tenant_id)).eq("id", str(delivery_id)).eq("driver_user_id", str(user.sub)).limit(1)
+        current = execute_query(q, operation="get_assigned_pickup")
+        if not current:
+            raise HTTPException(status_code=403, detail="Delivery is not assigned to this driver")
+        allowed = {"SCHEDULED": {"EN_ROUTE_PICKUP", "CANCELED"}, "EN_ROUTE_PICKUP": {"PICKED_UP"}, "PICKED_UP": {"AT_SHOP"}, "AT_SHOP": {"EN_ROUTE_DELIVERY"}, "EN_ROUTE_DELIVERY": {"DELIVERED"}}
+        if payload.status not in allowed.get(current[0]["status"], set()):
+            raise HTTPException(status_code=422, detail="Invalid delivery status transition")
+    elif payload.status is not None and payload.status not in PICKUP_STATUSES:
+        raise HTTPException(status_code=422, detail="Invalid pickup status")
+    update = payload.model_dump(exclude_unset=True, mode="json")
+    if not update:
+        raise HTTPException(status_code=422, detail="No update supplied")
+    if payload.driver_user_id is not None:
+        if context.role not in {"TENANT_ADMIN", "MANAGER"}:
+            raise HTTPException(status_code=403, detail="Insufficient role")
+        members = execute_query(client.table("tenant_memberships").select("user_id").eq("tenant_id", str(context.tenant_id)).eq("user_id", str(payload.driver_user_id)).eq("role", "DRIVER").eq("is_active", True).limit(1), operation="validate_driver_assignment")
+        if not members:
+            raise HTTPException(status_code=422, detail="Driver is not an active tenant member")
+    rows = execute_query(client.table("pickup_deliveries").update(update).eq("tenant_id", str(context.tenant_id)).eq("id", str(delivery_id)).select("id,tenant_id,appointment_id,driver_user_id,address_line,planned_pickup_at,planned_delivery_at,status,notes"), operation="update_pickup")
+    if not rows:
+        raise HTTPException(status_code=404, detail="Delivery not found")
+    await record_audit_log(tenant_id=context.tenant_id, actor_user_id=user.sub, action="pickup.update", resource_type="pickup_delivery", resource_id=delivery_id, metadata={"status": payload.status})
+    return rows[0]
+
+
+@router.get("/knowledge-base", tags=["knowledge-base"])
+def list_knowledge(
+    tenant_id: UUID,
+    status_filter: str | None = Query(default=None, alias="status"),
+    context: TenantContext = Depends(require_roles({"TENANT_ADMIN", "MANAGER", "RECEPTIONIST"})),
+    client: Client = Depends(get_authenticated_supabase),
+) -> list[dict[str, Any]]:
+    if status_filter and status_filter not in {"DRAFT", "APPROVED", "ARCHIVED"}:
+        raise HTTPException(status_code=422, detail="Invalid knowledge status")
+    q = client.table("knowledge_base_entries").select("id,tenant_id,category,question_or_topic,answer_or_rule,status,approved_by,approved_at,created_at").eq("tenant_id", str(context.tenant_id))
+    if status_filter:
+        q = q.eq("status", status_filter)
+    return execute_query(q.order("created_at", desc=True), operation="list_knowledge")
+
+
+@router.post("/knowledge-base", status_code=status.HTTP_201_CREATED, tags=["knowledge-base"])
+async def create_knowledge(
+    tenant_id: UUID,
+    payload: KnowledgeEntryCreate,
+    context: TenantContext = Depends(require_roles({"TENANT_ADMIN", "MANAGER"})),
+    _mfa: TenantContext = Depends(require_tenant_admin_mfa()),
+    user: AuthenticatedUser = Depends(get_current_user),
+    client: Client = Depends(get_authenticated_supabase),
+) -> dict[str, Any]:
+    rows = execute_query(client.table("knowledge_base_entries").insert({**payload.model_dump(), "tenant_id": str(context.tenant_id), "status": "DRAFT"}).select("id,tenant_id,category,question_or_topic,answer_or_rule,status,approved_by,approved_at"), operation="create_knowledge")
+    await record_audit_log(tenant_id=context.tenant_id, actor_user_id=user.sub, action="knowledge.create", resource_type="knowledge_base_entry", resource_id=UUID(rows[0]["id"]))
+    return rows[0]
+
+
+@router.post("/knowledge-base/{entry_id}/approve", tags=["knowledge-base"])
+async def approve_knowledge(
+    tenant_id: UUID,
+    entry_id: UUID,
+    payload: KnowledgeApproval,
+    context: TenantContext = Depends(require_roles({"TENANT_ADMIN", "MANAGER"})),
+    _mfa: TenantContext = Depends(require_tenant_admin_mfa()),
+    user: AuthenticatedUser = Depends(get_current_user),
+    client: Client = Depends(get_authenticated_supabase),
+) -> dict[str, Any]:
+    if payload.status != "APPROVED":
+        raise HTTPException(status_code=422, detail="Only explicit approval is supported")
+    rows = execute_query(client.table("knowledge_base_entries").update({"status": "APPROVED", "approved_by": str(user.sub), "approved_at": datetime.now(UTC).isoformat()}).eq("tenant_id", str(context.tenant_id)).eq("id", str(entry_id)).eq("status", "DRAFT").select("id,tenant_id,status,approved_by,approved_at"), operation="approve_knowledge")
+    if not rows:
+        raise HTTPException(status_code=404, detail="Draft knowledge entry not found")
+    await record_audit_log(tenant_id=context.tenant_id, actor_user_id=user.sub, action="knowledge.approve", resource_type="knowledge_base_entry", resource_id=entry_id)
+    return rows[0]

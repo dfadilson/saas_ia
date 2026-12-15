@@ -1,0 +1,183 @@
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from supabase import Client
+
+from app.core.audit import record_audit_log
+from app.core.database import execute_query
+from app.core.supabase import get_service_supabase_client
+from app.services.ai_agent import PetShopAIAgent
+from app.integrations.whatsapp.agent import process_customer_message
+from app.integrations.whatsapp.evolution import EvolutionAPIAdapter
+from app.security.auth import AuthenticatedUser, TenantContext, get_authenticated_supabase, get_current_user, require_roles
+
+logger = logging.getLogger(__name__)
+router = APIRouter(tags=["whatsapp"])
+staff_router = APIRouter(prefix="/tenants/{tenant_id}/conversations", tags=["whatsapp"])
+MAX_WEBHOOK_BYTES = 1_000_000
+
+
+def _channel(client: Any, instance: str) -> list[dict[str, Any]]:
+    return execute_query(client.table("whatsapp_channels").select("id,tenant_id,instance_name,webhook_secret_hash,is_active").eq("instance_name", instance).eq("provider", "EVOLUTION_API").eq("is_active", True).limit(1), operation="resolve_whatsapp_channel")
+
+
+async def _insert_message(client: Any, data: dict[str, Any]) -> bool:
+    existing = execute_query(client.table("messages").select("id").eq("tenant_id", data["tenant_id"]).eq("conversation_id", data["conversation_id"]).eq("external_message_id", data["external_message_id"]).limit(1), operation="check_whatsapp_duplicate")
+    if existing:
+        return False
+    try:
+        execute_query(client.table("messages").insert(data).select("id"), operation="persist_whatsapp_message")
+        return True
+    except HTTPException as exc:
+        if exc.status_code == 409:
+            return False
+        raise
+
+
+async def _send_and_store(client: Any, adapter: EvolutionAPIAdapter, channel: dict[str, Any], conversation: dict[str, Any], text: str, sender: str) -> None:
+    await adapter.send_text(channel["instance_name"], conversation["remote_phone_e164"], text)
+    await asyncio.to_thread(execute_query, client.table("messages").insert({
+        "tenant_id": channel["tenant_id"], "conversation_id": conversation["id"],
+        "direction": "OUTBOUND", "sender_type": sender, "content": text,
+    }), operation="persist_whatsapp_reply")
+
+
+@router.post("/webhooks/evolution")
+@router.post("/webhooks/whatsapp/{provider}")
+async def evolution_webhook(request: Request, provider: str = "evolution", x_webhook_secret: str | None = Header(default=None)) -> dict[str, Any]:
+    if provider.casefold() != "evolution":
+        raise HTTPException(404, "WhatsApp provider is not supported")
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > MAX_WEBHOOK_BYTES:
+        raise HTTPException(413, "Webhook payload too large")
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > MAX_WEBHOOK_BYTES:
+            raise HTTPException(413, "Webhook payload too large")
+        chunks.append(chunk)
+    raw = b"".join(chunks)
+    try:
+        payload = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise HTTPException(400, "Invalid webhook payload") from None
+    if not isinstance(payload, dict) or not isinstance(payload.get("instance"), str):
+        return {"accepted": True, "processed": 0}
+    adapter = EvolutionAPIAdapter()
+    service = get_service_supabase_client()
+    channels = await asyncio.to_thread(_channel, service, payload["instance"])
+    if not channels:
+        raise HTTPException(401, "Unknown WhatsApp channel")
+    channel = channels[0]
+    headers = request.headers
+    token = x_webhook_secret or headers.get("apikey")
+    candidate = hashlib.sha256(token.encode()).hexdigest() if token else ""
+    if not hmac.compare_digest(candidate, str(channel["webhook_secret_hash"]).lower()):
+        raise HTTPException(401, "Invalid webhook credentials")
+    messages = adapter.parse_webhook(payload, headers)
+    processed = 0
+    for message in messages:
+        customer = await asyncio.to_thread(execute_query, service.table("customers").select("id,full_name").eq("tenant_id", channel["tenant_id"]).eq("phone_e164", message.remote_phone_e164).limit(1), operation="resolve_whatsapp_customer")
+        if customer:
+            customer_id = customer[0]["id"]
+        else:
+            # Explicitly leave lgpd_consent_at null. A WhatsApp message is not consent.
+            new_customer = await asyncio.to_thread(execute_query, service.table("customers").insert({"tenant_id": channel["tenant_id"], "full_name": message.sender_name or "Cliente WhatsApp", "phone_e164": message.remote_phone_e164}).select("id"), operation="create_whatsapp_customer")
+            customer_id = new_customer[0]["id"]
+        conversations = await asyncio.to_thread(execute_query, service.table("conversations").select("*").eq("tenant_id", channel["tenant_id"]).eq("channel_id", channel["id"]).eq("remote_phone_e164", message.remote_phone_e164).limit(1), operation="resolve_whatsapp_conversation")
+        if conversations:
+            conversation = conversations[0]
+        else:
+            rows = await asyncio.to_thread(execute_query, service.table("conversations").insert({"tenant_id": channel["tenant_id"], "channel_id": channel["id"], "customer_id": customer_id, "remote_phone_e164": message.remote_phone_e164}).select("*"), operation="create_whatsapp_conversation")
+            conversation = rows[0]
+        inserted = await _insert_message(service, {"tenant_id": channel["tenant_id"], "conversation_id": conversation["id"], "external_message_id": message.external_message_id, "direction": "INBOUND", "sender_type": "CUSTOMER", "content": message.text_content})
+        if not inserted:
+            continue
+        processed += 1
+        if conversation["mode"] != "AI_ACTIVE":
+            continue
+        reply, handoff = await process_customer_message(tenant_id=UUID(channel["tenant_id"]), conversation=conversation, text=message.text_content, agent=PetShopAIAgent())
+        if handoff:
+            await asyncio.to_thread(execute_query, service.table("conversations").update({"mode": "HUMAN_HANDOFF", "pending_appointment": None, "pending_appointment_expires_at": None}).eq("tenant_id", channel["tenant_id"]).eq("id", conversation["id"]), operation="whatsapp_handoff")
+            await asyncio.to_thread(execute_query, service.table("audit_logs").insert({"tenant_id": channel["tenant_id"], "actor_type": "SYSTEM", "action": "whatsapp.handoff", "resource_type": "conversation", "resource_id": conversation["id"], "metadata": {"source": "AI"}}), operation="audit_whatsapp_handoff")
+        if reply:
+            try:
+                await _send_and_store(service, adapter, channel, conversation, reply, "AI_AGENT")
+            except Exception as exc:
+                logger.warning("whatsapp_reply_failed error_type=%s", type(exc).__name__)
+                # Do not accept an affirmation for a proposal that failed to reach the customer.
+                await asyncio.to_thread(execute_query, service.table("conversations").update({"pending_appointment": None, "pending_appointment_expires_at": None}).eq("tenant_id", channel["tenant_id"]).eq("id", conversation["id"]), operation="clear_unsent_booking_proposal")
+    return {"accepted": True, "processed": processed}
+
+
+@staff_router.get("")
+def list_conversations(tenant_id: UUID, mode: str | None = Query(default=None), context: TenantContext = Depends(require_roles({"TENANT_ADMIN", "MANAGER", "RECEPTIONIST"})), client: Client = Depends(get_authenticated_supabase)) -> list[dict[str, Any]]:
+    if mode is not None and mode not in {"AI_ACTIVE", "HUMAN_HANDOFF", "CLOSED"}:
+        raise HTTPException(422, "Invalid conversation mode")
+    query = client.table("conversations").select("id,tenant_id,customer_id,pet_id,remote_phone_e164,mode,assigned_user_id,created_at,updated_at").eq("tenant_id", str(context.tenant_id))
+    if mode:
+        query = query.eq("mode", mode)
+    conversations = execute_query(query.order("updated_at", desc=True), operation="list_conversations")
+    customer_ids = sorted({str(row["customer_id"]) for row in conversations if row.get("customer_id")})
+    pet_ids = sorted({str(row["pet_id"]) for row in conversations if row.get("pet_id")})
+    customers = execute_query(
+        client.table("customers").select("id,full_name")
+        .eq("tenant_id", str(context.tenant_id)).in_("id", customer_ids),
+        operation="list_conversation_customers",
+    ) if customer_ids else []
+    pets = execute_query(
+        client.table("pets").select("id,name")
+        .eq("tenant_id", str(context.tenant_id)).in_("id", pet_ids),
+        operation="list_conversation_pets",
+    ) if pet_ids else []
+    customer_names = {str(row["id"]): row["full_name"] for row in customers}
+    pet_names = {str(row["id"]): row["name"] for row in pets}
+    for conversation in conversations:
+        conversation["customer_name"] = customer_names.get(str(conversation.get("customer_id")))
+        conversation["pet_name"] = pet_names.get(str(conversation.get("pet_id")))
+    return conversations
+
+
+@staff_router.get("/{conversation_id}/messages")
+def list_conversation_messages(tenant_id: UUID, conversation_id: UUID, context: TenantContext = Depends(require_roles({"TENANT_ADMIN", "MANAGER", "RECEPTIONIST"})), client: Client = Depends(get_authenticated_supabase)) -> list[dict[str, Any]]:
+    owned = execute_query(client.table("conversations").select("id").eq("tenant_id", str(context.tenant_id)).eq("id", str(conversation_id)).limit(1), operation="authorize_conversation_messages")
+    if not owned:
+        raise HTTPException(404, "Conversation not found")
+    return execute_query(client.table("messages").select("id,direction,sender_type,content,created_at").eq("tenant_id", str(context.tenant_id)).eq("conversation_id", str(conversation_id)).order("created_at"), operation="list_conversation_messages")
+
+
+@staff_router.post("/{conversation_id}/handoff", status_code=204)
+async def handoff_conversation(tenant_id: UUID, conversation_id: UUID, context: TenantContext = Depends(require_roles({"TENANT_ADMIN", "MANAGER", "RECEPTIONIST"})), user: AuthenticatedUser = Depends(get_current_user), client: Client = Depends(get_authenticated_supabase)) -> None:
+    rows = execute_query(client.table("conversations").update({"mode": "HUMAN_HANDOFF", "assigned_user_id": str(user.sub), "pending_appointment": None, "pending_appointment_expires_at": None}).eq("tenant_id", str(context.tenant_id)).eq("id", str(conversation_id)).select("id"), operation="handoff_conversation")
+    if not rows: raise HTTPException(404, "Conversation not found")
+    await record_audit_log(tenant_id=context.tenant_id, actor_user_id=user.sub, action="whatsapp.handoff", resource_type="conversation", resource_id=conversation_id)
+
+
+@staff_router.post("/{conversation_id}/resume-ai", status_code=204)
+async def resume_ai(tenant_id: UUID, conversation_id: UUID, context: TenantContext = Depends(require_roles({"TENANT_ADMIN", "MANAGER", "RECEPTIONIST"})), user: AuthenticatedUser = Depends(get_current_user), client: Client = Depends(get_authenticated_supabase)) -> None:
+    rows = execute_query(client.table("conversations").update({"mode": "AI_ACTIVE", "assigned_user_id": None}).eq("tenant_id", str(context.tenant_id)).eq("id", str(conversation_id)).select("id"), operation="resume_ai_conversation")
+    if not rows:
+        raise HTTPException(404, "Conversation not found")
+    await record_audit_log(tenant_id=context.tenant_id, actor_user_id=user.sub, action="whatsapp.resume_ai", resource_type="conversation", resource_id=conversation_id)
+
+
+@staff_router.post("/{conversation_id}/messages", status_code=201)
+async def reply_to_conversation(tenant_id: UUID, conversation_id: UUID, payload: dict[str, str], context: TenantContext = Depends(require_roles({"TENANT_ADMIN", "MANAGER", "RECEPTIONIST"})), user: AuthenticatedUser = Depends(get_current_user), client: Client = Depends(get_authenticated_supabase)) -> dict[str, str]:
+    text = payload.get("text", "").strip()
+    if not text or len(text) > 4000: raise HTTPException(422, "Message text is required")
+    conversation = execute_query(client.table("conversations").select("id,tenant_id,channel_id,remote_phone_e164,mode").eq("tenant_id", str(context.tenant_id)).eq("id", str(conversation_id)).limit(1), operation="resolve_human_conversation")
+    if not conversation: raise HTTPException(404, "Conversation not found")
+    if conversation[0]["mode"] != "HUMAN_HANDOFF": raise HTTPException(409, "Conversation is not assigned to human support")
+    channel = execute_query(client.table("whatsapp_channels").select("id,tenant_id,instance_name").eq("tenant_id", str(context.tenant_id)).eq("id", conversation[0]["channel_id"]).eq("is_active", True).limit(1), operation="resolve_human_channel")
+    if not channel: raise HTTPException(409, "WhatsApp channel is unavailable")
+    adapter = EvolutionAPIAdapter()
+    await _send_and_store(client, adapter, channel[0], conversation[0], text, "HUMAN_AGENT")
+    await record_audit_log(tenant_id=context.tenant_id, actor_user_id=user.sub, action="whatsapp.reply", resource_type="conversation", resource_id=conversation_id)
+    return {"status": "sent"}

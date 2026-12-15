@@ -1,0 +1,17 @@
+from fastapi import APIRouter
+
+from app.api.v1.endpoints import appointments, catalog, conversations, customers, members, me, operations, pickup_knowledge, pets, platform, services, webhooks
+
+router = APIRouter()
+router.include_router(me.router, prefix="/api/v1")
+router.include_router(services.router, prefix="/api/v1")
+router.include_router(catalog.router, prefix="/api/v1")
+router.include_router(customers.router, prefix="/api/v1")
+router.include_router(pets.router, prefix="/api/v1")
+router.include_router(appointments.router, prefix="/api/v1")
+router.include_router(operations.router, prefix="/api/v1")
+router.include_router(pickup_knowledge.router, prefix="/api/v1")
+router.include_router(webhooks.router, prefix="/api/v1")
+router.include_router(conversations.router, prefix="/api/v1")
+router.include_router(members.router, prefix="/api/v1")
+router.include_router(platform.router, prefix="/api/v1")

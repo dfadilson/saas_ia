@@ -1,0 +1,177 @@
+from datetime import date as date_type, datetime, timezone
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from supabase import Client
+
+from app.api.v1.schemas import AppointmentOperationalCreate, AppointmentRead, AppointmentStatusUpdate
+from app.core.audit import record_audit_log
+from app.core.database import execute_query
+from app.security.auth import (
+    TenantContext,
+    AuthenticatedUser,
+    get_authenticated_supabase,
+    require_roles,
+    require_tenant_admin_mfa,
+    get_current_user,
+)
+
+router = APIRouter(prefix="/tenants/{tenant_id}/appointments", tags=["appointments"])
+
+
+def _scope_professional_query(query: Any, role: str, professional_ids: list[str]) -> Any:
+    return query.in_("professional_id", professional_ids) if role == "PROFESSIONAL" else query
+
+
+@router.post("", response_model=AppointmentRead, status_code=status.HTTP_201_CREATED)
+async def create_appointment(
+    tenant_id: UUID,
+    payload: AppointmentOperationalCreate,
+    context: TenantContext = Depends(
+        require_roles({"TENANT_ADMIN", "MANAGER", "RECEPTIONIST"})
+    ),
+    _admin_mfa: TenantContext = Depends(require_tenant_admin_mfa()),
+    client: Client = Depends(get_authenticated_supabase),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    requires_pet = context.vertical_type == "PETSHOP" and context.enabled_modules.get("pets") is True
+    if requires_pet and payload.pet_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="pet_id is required for Pet Shop appointments",
+        )
+    if not requires_pet and payload.pet_id is not None:
+        raise HTTPException(status_code=422, detail="Pet data is not enabled for this tenant")
+    if payload.requires_pickup and context.enabled_modules.get("pickup_delivery") is not True:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Pickup module is not enabled")
+    if payload.requires_pickup and context.role not in {"TENANT_ADMIN", "MANAGER"}:
+        raise HTTPException(status_code=403, detail="Role cannot create pickup deliveries")
+    if payload.requires_pickup and payload.pickup is None:
+        raise HTTPException(status_code=422, detail="Pickup address is required")
+    if not payload.requires_pickup and payload.pickup is not None:
+        raise HTTPException(status_code=422, detail="Pickup details require requires_pickup=true")
+
+    from datetime import timedelta
+    from app.services.quote_service import quote_service
+    quote = quote_service(client, tenant_id=context.tenant_id, service_id=payload.service_id, pet_id=payload.pet_id, expected_customer_id=payload.customer_id)
+    if not quote.available:
+        raise HTTPException(status_code=409, detail=quote.reason or "Service unavailable")
+    effective_ends_at = payload.ends_at or (payload.starts_at + timedelta(minutes=quote.duration_minutes or 0))
+    if effective_ends_at <= payload.starts_at:
+        raise HTTPException(status_code=422, detail="ends_at must be later than starts_at")
+
+    if hasattr(client, "rpc"):
+        from app.services.scheduling import available_slots
+
+        from zoneinfo import ZoneInfo
+        tenant = execute_query(client.table("tenants").select("timezone").eq("id", str(context.tenant_id)).limit(1), operation="get_tenant_timezone")[0]
+        local_day = payload.starts_at.astimezone(ZoneInfo(tenant["timezone"])).date().isoformat()
+        candidates = available_slots(client, context, local_day, payload.service_id, payload.professional_id, user.sub, quote.duration_minutes)
+        start_utc = payload.starts_at.astimezone(timezone.utc)
+        end_utc = effective_ends_at.astimezone(timezone.utc)
+        exact = [
+            item for item in candidates
+            if datetime.fromisoformat(item["starts_at"]) == start_utc
+            and datetime.fromisoformat(item["ends_at"]) == end_utc
+            and item["professional_id"] == (str(payload.professional_id) if payload.professional_id else None)
+        ]
+        if not exact:
+            raise HTTPException(status_code=409, detail="Requested time is unavailable")
+        selected_professional = UUID(exact[0]["professional_id"]) if exact[0]["professional_id"] else None
+        rpc_args = {
+            "p_tenant_id": str(context.tenant_id),
+            "p_customer_id": str(payload.customer_id),
+            "p_pet_id": str(payload.pet_id) if payload.pet_id else None,
+            "p_service_id": str(payload.service_id),
+            "p_professional_id": str(selected_professional) if selected_professional is not None else None,
+            "p_starts_at": payload.starts_at.isoformat(),
+            "p_ends_at": effective_ends_at.isoformat(),
+            "p_requires_pickup": payload.requires_pickup,
+            "p_notes": payload.notes,
+            "p_pickup_address": payload.pickup.address_line if payload.pickup else None,
+            "p_pickup_notes": payload.pickup.notes if payload.pickup else None,
+        }
+        result = execute_query(client.rpc("create_appointment_if_available", rpc_args), operation="create_appointment")
+        created = result[0]
+        await record_audit_log(tenant_id=context.tenant_id, actor_user_id=user.sub, action="appointment.create", resource_type="appointment", resource_id=UUID(created["id"]), metadata={"requires_pickup": payload.requires_pickup})
+        return created
+
+    row = payload.model_dump(mode="json", exclude={"pickup"})
+    row["ends_at"] = effective_ends_at.isoformat()
+    row["tenant_id"] = str(context.tenant_id)
+    result = execute_query(
+        client.table("appointments")
+        .insert(row)
+        .select(
+            "id,tenant_id,customer_id,pet_id,service_id,professional_id,"
+            "starts_at,ends_at,status,requires_pickup"
+        ),
+        operation="create_appointment",
+    )
+    return result[0]
+
+
+@router.get("")
+def list_appointments(
+    tenant_id: UUID,
+    date: date_type | None = None,
+    status_filter: str | None = Query(default=None, alias="status"),
+    context: TenantContext = Depends(require_roles({"TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "PROFESSIONAL"})),
+    user: AuthenticatedUser = Depends(get_current_user),
+    client: Client = Depends(get_authenticated_supabase),
+) -> list[dict[str, Any]]:
+    query = client.table("appointments").select("id,tenant_id,customer_id,pet_id,service_id,professional_id,starts_at,ends_at,status,requires_pickup").eq("tenant_id", str(context.tenant_id))
+    if date:
+        from datetime import datetime, time, timedelta
+        from zoneinfo import ZoneInfo
+        tenant = execute_query(client.table("tenants").select("timezone").eq("id", str(context.tenant_id)).limit(1), operation="get_tenant_timezone")[0]
+        start = datetime.combine(date, time.min, tzinfo=ZoneInfo(tenant["timezone"]))
+        end = start + timedelta(days=1)
+        query = query.gte("starts_at", start.isoformat()).lt("starts_at", end.isoformat())
+    if status_filter:
+        if status_filter not in {"PENDING_CONFIRMATION", "CONFIRMED", "IN_PROGRESS", "COMPLETED", "CANCELED", "NO_SHOW"}:
+            raise HTTPException(status_code=422, detail="Invalid appointment status")
+        query = query.eq("status", status_filter)
+    if context.role == "PROFESSIONAL":
+        own = execute_query(client.table("professionals").select("id").eq("tenant_id", str(context.tenant_id)).eq("user_id", str(user.sub)).eq("is_active", True), operation="resolve_professional")
+        ids = [row["id"] for row in own]
+        if not ids:
+            return []
+        query = _scope_professional_query(query, context.role, ids)
+    return execute_query(query.order("starts_at"), operation="list_appointments")
+
+
+@router.patch("/{appointment_id}/status")
+async def update_appointment_status(
+    tenant_id: UUID,
+    appointment_id: UUID,
+    payload: AppointmentStatusUpdate,
+    context: TenantContext = Depends(require_roles({"TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "PROFESSIONAL"})),
+    _mfa: TenantContext = Depends(require_tenant_admin_mfa()),
+    user: AuthenticatedUser = Depends(get_current_user),
+    client: Client = Depends(get_authenticated_supabase),
+) -> dict[str, Any]:
+    allowed = {"PENDING_CONFIRMATION", "CONFIRMED", "IN_PROGRESS", "COMPLETED", "CANCELED", "NO_SHOW"}
+    if payload.status not in allowed:
+        raise HTTPException(status_code=422, detail="Invalid appointment status")
+    query = client.table("appointments").update({"status": payload.status}).eq("tenant_id", str(context.tenant_id)).eq("id", str(appointment_id))
+    if context.role == "PROFESSIONAL":
+        if payload.status not in {"IN_PROGRESS", "COMPLETED", "NO_SHOW"}:
+            raise HTTPException(status_code=403, detail="Professionals may only update their own appointment progress")
+        own = execute_query(client.table("professionals").select("id").eq("tenant_id", str(context.tenant_id)).eq("user_id", str(user.sub)).eq("is_active", True), operation="resolve_professional_for_status_update")
+        professional_ids = [row["id"] for row in own]
+        if not professional_ids:
+            raise HTTPException(status_code=404, detail="Appointment not found")
+        current = execute_query(client.table("appointments").select("id,status").eq("tenant_id", str(context.tenant_id)).eq("id", str(appointment_id)).in_("professional_id", professional_ids).limit(1), operation="resolve_owned_appointment_status")
+        if not current:
+            raise HTTPException(status_code=404, detail="Appointment not found")
+        transitions = {"CONFIRMED": {"IN_PROGRESS", "NO_SHOW"}, "IN_PROGRESS": {"COMPLETED", "NO_SHOW"}}
+        if payload.status not in transitions.get(current[0]["status"], set()):
+            raise HTTPException(status_code=409, detail="Invalid appointment status transition")
+        query = query.in_("professional_id", professional_ids)
+    rows = execute_query(query.select("id,tenant_id,status,professional_id").limit(1), operation="update_appointment_status")
+    if not rows:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    await record_audit_log(tenant_id=context.tenant_id, actor_user_id=user.sub, action="appointment.status_change", resource_type="appointment", resource_id=appointment_id, metadata={"status": payload.status})
+    return rows[0]
