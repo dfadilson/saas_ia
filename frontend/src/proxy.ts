@@ -10,6 +10,9 @@ export async function proxy(request: NextRequest) {
   const knownHost = ["zuxoia.iadeveloper.cloud", "clientes.iadeveloper.cloud", "cliente.iadeveloper.cloud", "portal.iadeveloper.cloud", "app.iadeveloper.cloud"].includes(host);
   if (!local && !knownHost) return NextResponse.redirect("https://zuxoia.iadeveloper.cloud/");
 
+  // Internal API proxy must bypass host-specific page redirects on every known host.
+  if (path === "/api-proxy" || path.startsWith("/api-proxy/")) return NextResponse.next();
+
   if (!local && host === "zuxoia.iadeveloper.cloud") {
     if (path === "/") return NextResponse.rewrite(new URL("/vitrine", request.url));
     if (["/vitrine", "/icon.svg", "/robots.txt", "/sitemap.xml"].includes(path)) return NextResponse.next();
