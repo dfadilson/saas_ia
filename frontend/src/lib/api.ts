@@ -1,5 +1,6 @@
 "use client";
 
+import { isAuthRetryableFetchError } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
 
 export type TenantMembership = {
@@ -61,8 +62,14 @@ function redirectToLogin() {
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const supabase = createClient();
   let refreshedAlready = false;
+  let transientFailure = false;
   let token = (await supabase.auth.getSession()).data.session?.access_token;
-  if (!token) { refreshedAlready = true; token = (await supabase.auth.refreshSession()).data.session?.access_token; }
+  if (!token) {
+    refreshedAlready = true;
+    const first = await supabase.auth.refreshSession();
+    token = first.data.session?.access_token;
+    if (!token && isAuthRetryableFetchError(first.error)) transientFailure = true;
+  }
   const send = (accessToken: string) => fetch(`${apiPrefix}${path}`, {
     ...init, cache: "no-store",
     headers: { Authorization: `Bearer ${accessToken}`, ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },
@@ -72,9 +79,15 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     refreshedAlready = true;
     const refreshed = await supabase.auth.refreshSession();
     if (refreshed.data.session?.access_token) response = await send(refreshed.data.session.access_token);
+    else if (isAuthRetryableFetchError(refreshed.error)) transientFailure = true;
+  }
+  if (transientFailure && (!response || response.status === 401)) {
+    // No network or the auth server is briefly unreachable: keep the session and let the user retry.
+    throw new ApiError(503, "Sem conexão com o servidor. Tente novamente em instantes.");
   }
   if (!response || response.status === 401) {
-    await supabase.auth.signOut(); redirectToLogin();
+    // Local scope: end only this browser's session; a global sign-out would also log out every other device.
+    await supabase.auth.signOut({ scope: "local" }); redirectToLogin();
     throw new ApiError(401, "Sua sessão expirou. Entre novamente.");
   }
   if (!response.ok) {

@@ -112,9 +112,11 @@ export function PortalShell({ children }: Props) {
       <div className="min-h-screen bg-[#f6f8fc] text-slate-900">
         {mobileOpen && <button aria-label="Fechar menu" className="fixed inset-0 z-30 bg-slate-950/35 lg:hidden" onClick={() => setMobileOpen(false)} />}
         <aside className={`portal-sidebar fixed inset-y-0 left-0 z-40 flex w-[264px] flex-col transition-transform lg:translate-x-0 ${mobileOpen ? "translate-x-0" : "-translate-x-full"}`}>
-          <div className="flex h-[76px] items-center gap-3 border-b border-white/10 px-6">
-            <div className="grid size-10 place-items-center rounded-xl bg-[#f8fafc] text-xl font-bold text-[#0d254c]">Z</div>
-            <p className="text-base font-bold tracking-tight text-white">Zuxo<span className="text-[#93c5fd]">IA</span></p>
+          <div className="flex h-[76px] items-center border-b border-white/10 px-6">
+            <Link href="/dashboard" aria-label="Ir para a Visão geral" title="Visão geral" onClick={() => setMobileOpen(false)} className="flex items-center gap-3 rounded-xl outline-none transition hover:opacity-90 focus-visible:ring-2 focus-visible:ring-[#93c5fd]/70">
+              <span className="grid size-10 place-items-center rounded-xl bg-[#f8fafc] text-xl font-bold text-[#0d254c]">Z</span>
+              <span className="text-base font-bold tracking-tight text-white">Zuxo<span className="text-[#93c5fd]">IA</span></span>
+            </Link>
           </div>
           <div className="px-4 pt-6">
             <p className="mb-3 px-3 text-[10px] font-bold uppercase tracking-[.17em] text-[#9db3d4]">Espaço de trabalho</p>

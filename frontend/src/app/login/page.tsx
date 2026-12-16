@@ -1,10 +1,20 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
+import { redirect } from "next/navigation";
+import { createClient } from "@/lib/supabase/server";
 import { LoginForm } from "@/components/login-form";
 import { LoginShowcase } from "@/components/login-showcase";
 
 export const metadata: Metadata = { title: "Entrar" };
 
-export default function LoginPage() {
+export default async function LoginPage() {
+  // Someone who already has a fully verified (MFA) session does not need to sign in again.
+  const { data } = await (await createClient()).auth.getClaims();
+  if (data?.claims?.sub && data.claims.aal === "aal2") {
+    const requested = (await headers()).get("x-forwarded-host") ?? (await headers()).get("host") ?? "";
+    const host = requested.split(",")[0].trim().toLowerCase().replace(/:\d+$/, "");
+    redirect(host === "app.iadeveloper.cloud" ? "/platform/tenants" : "/dashboard");
+  }
   return <main className="grid min-h-screen bg-white lg:grid-cols-[1fr_1fr]">
     <section className="login-showcase-panel relative hidden overflow-hidden p-12 text-white lg:flex lg:flex-col lg:justify-between">
       <div className="absolute -right-20 -top-28 size-[420px] rounded-full border border-white/10" /><div className="absolute -right-2 -top-10 size-[280px] rounded-full border border-white/10" /><div className="absolute -bottom-40 -left-24 size-[460px] rounded-full bg-blue-400/10 blur-3xl" />
