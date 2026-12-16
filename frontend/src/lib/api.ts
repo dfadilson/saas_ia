@@ -27,7 +27,7 @@ export type PlatformMonitoring = { api_status: string; database: { connected: bo
 
 export type Me = { user_id: string; platform_roles: string[]; tenant_memberships: TenantMembership[] };
 export type Service = { id: string; tenant_id: string; name: string; description: string | null; duration_minutes: number; price_cents: number; is_active: boolean; variants?: ServiceVariant[] };
-export type Customer = { id: string; tenant_id: string; full_name: string; phone_e164: string; notes: string | null };
+export type Customer = { id: string; tenant_id: string; full_name: string; phone_e164: string; notes: string | null; address_line?: string | null };
 export type Pet = { id: string; tenant_id: string; customer_id: string; name: string; species: string; breed: string | null; breed_id: string | null; size: string | null };
 export type ServiceVariant = { id: string; tenant_id: string; service_id: string; pet_size: string; price: string | number; duration_minutes: number; is_active: boolean };
 export type TenantBreed = { id: string; tenant_id: string; name: string; species: string; default_size: string; coat_type: string; notes: string | null; is_active: boolean };
@@ -140,6 +140,7 @@ export const api = {
   deleteBreedRule: (tenantId: string, breedId: string, serviceId: string) => request<void>(`${tenantPath(tenantId, `breeds/${encodeURIComponent(breedId)}/service-rules/${encodeURIComponent(serviceId)}`)}`, { method: "DELETE" }),
   customers: (tenantId: string) => request<Customer[]>(tenantPath(tenantId, "customers")),
   createCustomer: (tenantId: string, payload: Record<string, unknown>) => request<Customer>(tenantPath(tenantId, "customers"), { method: "POST", body: JSON.stringify(payload) }),
+  updateCustomerAddress: (tenantId: string, customerId: string, addressLine: string | null) => request<Customer>(tenantPath(tenantId, `customers/${encodeURIComponent(customerId)}`), { method: "PATCH", body: JSON.stringify({ address_line: addressLine }) }),
   pets: (tenantId: string) => request<Pet[]>(tenantPath(tenantId, "pets")),
   createPet: (tenantId: string, payload: Record<string, unknown>) => request<Pet>(tenantPath(tenantId, "pets"), { method: "POST", body: JSON.stringify(payload) }),
   availability: (tenantId: string, date: string, serviceId: string, petId?: string, excludeAppointmentId?: string) => request<Availability[]>(`${tenantPath(tenantId, "availability")}?date=${encodeURIComponent(date)}&service_id=${encodeURIComponent(serviceId)}${petId ? `&pet_id=${encodeURIComponent(petId)}` : ""}${excludeAppointmentId ? `&exclude_appointment_id=${encodeURIComponent(excludeAppointmentId)}` : ""}`),

@@ -169,6 +169,11 @@ class CustomerCreate(StrictModel):
     phone_e164: str = Field(pattern=r"^\+[1-9]\d{7,14}$")
     lgpd_consent_at: datetime | None = None
     notes: str | None = Field(default=None, max_length=4000)
+    address_line: str | None = Field(default=None, min_length=5, max_length=500)
+
+
+class CustomerAddressUpdate(StrictModel):
+    address_line: str | None = Field(default=None, min_length=5, max_length=500)
 
 
 class CustomerRead(BaseModel):
@@ -178,6 +183,7 @@ class CustomerRead(BaseModel):
     phone_e164: str
     lgpd_consent_at: datetime | None = None
     notes: str | None = None
+    address_line: str | None = None
 
 
 class PetCreate(StrictModel):

@@ -167,7 +167,7 @@ class WhatsAppAgent:
             f"Você atende clientes de um {business_label}. Responda em português natural, cordial e objetivo.",
             "Use exclusivamente informações retornadas pelas ferramentas e dados aprovados do tenant. Nunca invente preços, horários, disponibilidade ou políticas.",
             "Só informe preço ou duração depois de consultar quote_service para o pet em questão. Se o resultado disser que o serviço não se aplica à raça ou está indisponível, diga isso com clareza e sugira outro serviço; nunca estime um valor. Formate para WhatsApp: use apenas um asterisco para negrito (*texto*) e nunca dois (**texto**).",
-            "Leva e traz (quando disponível): a busca ocorre 20 minutos antes e a entrega 20 minutos depois do serviço, e o cliente pode preferir trazer e buscar o pet. Ofereça horários com leva e traz somente os retornados por check_availability com requires_pickup=true. Se o cliente já tem um agendamento e quer incluir leva e traz, use add_pickup_to_appointment; nunca crie um segundo agendamento do mesmo serviço para isso. Ao pedir o endereço, se for apartamento ou condomínio, pergunte o bloco, o número do apartamento e se há complemento (ponto de referência, portaria).",
+            "Leva e traz (quando disponível): a busca ocorre 20 minutos antes e a entrega 20 minutos depois do serviço, e o cliente pode preferir trazer e buscar o pet. Ofereça horários com leva e traz somente os retornados por check_availability com requires_pickup=true. Se o cliente já tem um agendamento e quer incluir leva e traz, use add_pickup_to_appointment; nunca crie um segundo agendamento do mesmo serviço para isso. Ao pedir o endereço, se for apartamento ou condomínio, pergunte o bloco, o número do apartamento e se há complemento (ponto de referência, portaria). Se 'customer.address_line' do contexto tiver um endereço cadastrado, não peça o endereço do zero: mostre-o e pergunte se a busca continua sendo nesse mesmo endereço; se o cliente confirmar, use exatamente esse texto em pickup_address; se informar outro, use o novo (com bloco e apartamento quando for prédio). O endereço usado fica salvo no cadastro quando o agendamento é confirmado.",
             "Sempre que o cliente mencionar algo que a equipe precisa saber (pet bravo, precisa de focinheira, chora muito, tem medo, alergia, pedido especial), registre em 'notes' ao chamar create_appointment ou, se o agendamento já existe, com add_appointment_note. Escreva em uma frase curta e neutra, sem inventar nada que o cliente não disse.",
             "Nunca pergunte ao cliente qual profissional ou atendente ele prefere: o sistema consulta a agenda de todos e escolhe quem está livre. Só diga que não há horário quando check_availability não retornar nenhum horário livre. Existe um intervalo entre clientes configurado pelo estabelecimento; ele já está descontado dos horários retornados.",
             "Informe datas e horários sempre no formato local (dia da semana, DD/MM e HH:MM) usando os campos 'quando' e 'hora' retornados pelas ferramentas, e repita data e horário ao pedir a confirmação.",
@@ -256,7 +256,7 @@ class WhatsAppAgent:
         customer, pets = [], []
         pet_business = tenant[0].get("vertical_type") == "PETSHOP" and tenant[0].get("enabled_modules", {}).get("pets") is True
         if conversation and conversation.get("customer_id"):
-            customer = execute_query(db.table("customers").select("id,full_name,phone_e164").eq("tenant_id", str(tenant_id)).eq("id", conversation["customer_id"]).limit(1), operation="whatsapp_customer_context")
+            customer = execute_query(db.table("customers").select("id,full_name,phone_e164,address_line").eq("tenant_id", str(tenant_id)).eq("id", conversation["customer_id"]).limit(1), operation="whatsapp_customer_context")
             if pet_business:
                 pets = execute_query(db.table("pets").select("id,name,species,breed").eq("tenant_id", str(tenant_id)).eq("customer_id", conversation["customer_id"]), operation="whatsapp_pet_context")
         return {
@@ -584,6 +584,16 @@ class WhatsAppAgent:
         return {"available": True, "service": service["name"], "price": str(quote.price), "duration_minutes": quote.duration_minutes, "notes_for_ai": quote.notes_for_ai, "starts_at": selected["starts_at"], "quando": _local_text(start_utc, _tenant_zoneinfo(tenant.get("timezone"))), "expires_in_minutes": 15, "requires_pickup": pickup, "observacoes": pending["notes"]}
 
 
+def _remember_address(db: Any, tenant_id: UUID, customer_id: Any, address: Any) -> None:
+    """Save the pickup address used in a confirmed booking as the customer's address; never fails the booking."""
+    if not customer_id or not isinstance(address, str) or len(address.strip()) < 5:
+        return
+    try:
+        execute_query(db.table("customers").update({"address_line": address.strip()[:500]}).eq("tenant_id", str(tenant_id)).eq("id", str(customer_id)).select("id"), operation="whatsapp_remember_customer_address")
+    except Exception as exc:  # noqa: BLE001 - best effort
+        logger.warning("whatsapp_remember_address_failed error_type=%s", type(exc).__name__)
+
+
 def _confirmation_text(db: Any, tenant_id: UUID, pending: dict[str, Any]) -> str:
     """Final confirmation with service, pet and the exact local date/time; never fails the booking if a lookup does."""
     base = "Agendamento confirmado. O horário já está reservado."
@@ -632,6 +642,7 @@ async def process_customer_message(*, tenant_id: UUID, conversation: dict[str, A
                     if not added:
                         raise RuntimeError("Add pickup RPC returned no row")
                     execute_query(db.table("conversations").update(clear).eq("tenant_id", str(tenant_id)).eq("id", conversation["id"]), operation="clear_whatsapp_pickup_proposal")
+                    _remember_address(db, tenant_id, pending.get("customer_id"), pending.get("pickup_address"))
                     execute_query(db.table("audit_logs").insert({"tenant_id": str(tenant_id), "actor_type": "SYSTEM", "action": "pickup.add", "resource_type": "appointment", "resource_id": pending["appointment_id"], "metadata": {"source": "WHATSAPP_AI"}}), operation="audit_whatsapp_pickup")
                     return "Leva e traz incluído no seu agendamento. A busca e a entrega já estão reservadas.", False
                 except Exception as exc:
@@ -661,6 +672,8 @@ async def process_customer_message(*, tenant_id: UUID, conversation: dict[str, A
                 created = rows[0]
                 execute_query(db.table("conversations").update({"pending_appointment": None, "pending_appointment_expires_at": None}).eq("tenant_id", str(tenant_id)).eq("id", conversation["id"]), operation="clear_whatsapp_booking_proposal")
                 execute_query(db.table("audit_logs").insert({"tenant_id": str(tenant_id), "actor_type": "SYSTEM", "action": "appointment.create", "resource_type": "appointment", "resource_id": created["id"], "metadata": {"source": "WHATSAPP_AI", "requires_pickup": pending["requires_pickup"]}}), operation="audit_whatsapp_appointment")
+                if pending.get("requires_pickup"):
+                    _remember_address(db, tenant_id, pending.get("customer_id"), pending.get("pickup_address"))
                 return _confirmation_text(db, tenant_id, pending), False
             except Exception as exc:
                 logger.warning("whatsapp_booking_confirmation_failed error_type=%s detail=%s", type(exc).__name__, str(exc))
