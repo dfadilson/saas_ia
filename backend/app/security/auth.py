@@ -27,6 +27,7 @@ class AuthenticatedUser(BaseModel):
     aud: str | list[str]
     role: str
     aal: str | None = None
+    email: str | None = None
     amr: list[dict[str, Any]] = Field(default_factory=list)
     access_token: str = Field(repr=False, exclude=True)
 

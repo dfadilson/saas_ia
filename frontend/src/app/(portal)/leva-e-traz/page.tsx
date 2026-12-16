@@ -34,6 +34,10 @@ export default function PickupAgendaPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const [driverView, setDriverView] = useState("ALL");
+  const [editingId, setEditingId] = useState("");
+  const [editAddress, setEditAddress] = useState("");
+  const [editNotes, setEditNotes] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState("");
   const available = Boolean(tenant && tenant.vertical_type === "PETSHOP" && tenant.enabled_modules.pickup_delivery === true);
   const canManage = tenant ? ["TENANT_ADMIN", "MANAGER"].includes(tenant.role) : false;
 
@@ -104,6 +108,32 @@ export default function PickupAgendaPage() {
     } finally { setBusy(""); }
   }
 
+  async function saveEdit(pickup: PickupDelivery) {
+    if (!tenant || !canManage) return;
+    setBusy(pickup.id);
+    try {
+      const updated = await api.updatePickup(tenant.tenant_id, pickup.id, { address_line: editAddress.trim(), notes: editNotes.trim() });
+      setRows((current) => current.map((item) => item.id === pickup.id ? { ...item, ...updated } : item));
+      setEditingId("");
+      setError("");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Não foi possível salvar o leva e traz.");
+    } finally { setBusy(""); }
+  }
+
+  async function remove(pickup: PickupDelivery) {
+    if (!tenant || !canManage) return;
+    setBusy(pickup.id);
+    try {
+      await api.deletePickup(tenant.tenant_id, pickup.id);
+      setRows((current) => current.filter((item) => item.id !== pickup.id));
+      setConfirmDelete("");
+      setError("");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Não foi possível excluir o leva e traz.");
+    } finally { setBusy(""); }
+  }
+
   if (!tenant || !available) return <><PageTitle eyebrow="Logística essencial" title="Leva e traz" /><Panel title="Módulo indisponível"><p className="text-sm text-slate-600">Leva e traz não está habilitado para este estabelecimento.</p></Panel></>;
 
   const visibleStops = stops.filter((stop) => driverView === "ALL" || (driverView === "NONE" ? !stop.pickup.driver_user_id : stop.pickup.driver_user_id === driverView));
@@ -136,12 +166,13 @@ export default function PickupAgendaPage() {
             const pet = appointment?.pet_id ? pets[appointment.pet_id] : undefined;
             const next = nextStatus[stop.pickup.status];
             const isMine = canManage || (tenant.role === "DRIVER");
-            return <li key={stop.key} className={`flex flex-col gap-3 border-b border-slate-100 py-3 last:border-b-0 lg:flex-row lg:items-center ${stop.done ? "opacity-60" : ""}`}>
+            return <li key={stop.key} className={`flex flex-col gap-3 border-b border-slate-100 py-3 last:border-b-0 lg:flex-row lg:flex-wrap lg:items-center ${stop.done ? "opacity-60" : ""}`}>
               <div className="w-20 shrink-0 text-sm font-bold text-slate-900">{formatTime(stop.at, tenant.timezone)}</div>
               <span className={`w-fit shrink-0 rounded-full px-2.5 py-1 text-[10px] font-semibold ${stop.kind === "BUSCA" ? "bg-blue-50 text-blue-800" : "bg-amber-50 text-amber-900"}`}>{stop.kind === "BUSCA" ? "Busca" : "Entrega"}</span>
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-semibold text-slate-900">{pet?.name ?? "Pet"}{customer ? ` · ${customer.full_name}` : ""}</p>
                 <p className="truncate text-xs text-slate-500">{stop.pickup.address_line}</p>
+                {stop.pickup.notes && <p className="truncate text-[11px] text-amber-900">📝 {stop.pickup.notes}</p>}
               </div>
               <span className="text-xs text-slate-600">{statusLabels[stop.pickup.status] ?? stop.pickup.status}</span>
               {canManage && <select aria-label="Motorista" disabled={busy === stop.pickup.id} className={field} value={stop.pickup.driver_user_id ?? ""} onChange={(event) => void assign(stop.pickup, event.target.value)}>
@@ -149,6 +180,16 @@ export default function PickupAgendaPage() {
                 {drivers.map((driver) => <option key={driver.user_id} value={driver.user_id}>{driver.email ?? driver.user_id.slice(0, 8)}</option>)}
               </select>}
               {isMine && next && !stop.done && <button type="button" disabled={busy === stop.pickup.id} onClick={() => void advance(stop.pickup, next.value)} className="rounded-lg bg-blue-800 px-3 py-2 text-xs font-semibold text-white disabled:opacity-60">{next.label}</button>}
+              {canManage && (confirmDelete === stop.pickup.id ? <span className="inline-flex items-center gap-2 text-xs"><span className="text-slate-600">Excluir leva e traz?</span><button type="button" disabled={busy === stop.pickup.id} onClick={() => void remove(stop.pickup)} className="rounded-lg bg-rose-600 px-2.5 py-1.5 font-semibold text-white disabled:opacity-50">Sim</button><button type="button" onClick={() => setConfirmDelete("")} className="rounded-lg border border-slate-200 px-2.5 py-1.5 font-semibold text-slate-600">Não</button></span> : <span className="inline-flex items-center gap-1">
+                <button type="button" onClick={() => { setEditingId(editingId === stop.pickup.id ? "" : stop.pickup.id); setEditAddress(stop.pickup.address_line); setEditNotes(stop.pickup.notes ?? ""); }} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">Editar</button>
+                <button type="button" aria-label="Excluir leva e traz" title="Excluir leva e traz" onClick={() => setConfirmDelete(stop.pickup.id)} className="inline-grid size-9 place-items-center rounded-lg text-rose-600 transition hover:bg-rose-50"><svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18" /><path d="M8 6V4h8v2" /><path d="M19 6l-1 14H6L5 6" /><path d="M10 11v6M14 11v6" /></svg></button>
+              </span>)}
+              {canManage && editingId === stop.pickup.id && <div className="grid w-full gap-2 rounded-xl bg-slate-50 p-3 lg:basis-full">
+                <label className="text-[11px] font-semibold text-slate-700">Endereço<input minLength={5} maxLength={500} value={editAddress} onChange={(event) => setEditAddress(event.target.value)} className={`${field} mt-1 w-full`} /></label>
+                <label className="text-[11px] font-semibold text-slate-700">Observações<textarea rows={2} maxLength={1000} value={editNotes} onChange={(event) => setEditNotes(event.target.value)} className={`${field} mt-1 w-full`} /></label>
+                <p className="text-[11px] text-slate-500">Para mudar o horário, edite o agendamento na Agenda: a busca e a entrega acompanham.</p>
+                <div className="flex justify-end gap-2"><button type="button" onClick={() => setEditingId("")} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">Cancelar</button><button type="button" disabled={busy === stop.pickup.id || editAddress.trim().length < 5} onClick={() => void saveEdit(stop.pickup)} className="rounded-lg bg-blue-800 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50">Salvar</button></div>
+              </div>}
             </li>;
           })}
         </ul>

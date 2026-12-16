@@ -379,6 +379,17 @@ class AppointmentUpdate(StrictModel):
 class PickupUpdate(StrictModel):
     status: str | None = None
     driver_user_id: UUID | None = None
+    address_line: str | None = Field(default=None, min_length=5, max_length=500)
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class SupportTicketCreate(StrictModel):
+    title: str = Field(min_length=3, max_length=120)
+    description: str = Field(min_length=3, max_length=4000)
+
+
+class SupportTicketStatusUpdate(StrictModel):
+    status: Literal["OPEN", "IN_PROGRESS", "RESOLVED"]
 
 
 class KnowledgeEntryCreate(StrictModel):

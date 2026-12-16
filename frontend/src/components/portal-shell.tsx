@@ -21,6 +21,7 @@ const navItems: NavItem[] = [
   { href: "/conhecimento", label: "Conhecimento IA", symbol: "◇", roles: ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST"] },
   { href: "/faturamento", label: "Faturamento", symbol: "¤", roles: ["TENANT_ADMIN", "MANAGER"] },
   { href: "/configuracoes", label: "Configurações", symbol: "⚙", roles: ["TENANT_ADMIN", "MANAGER"] },
+  { href: "/suporte", label: "Suporte", symbol: "?", roles: ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "PROFESSIONAL", "DRIVER"] },
   { href: "/equipe", label: "Equipe", symbol: "♙", roles: ["TENANT_ADMIN", "MANAGER"] },
 ];
 

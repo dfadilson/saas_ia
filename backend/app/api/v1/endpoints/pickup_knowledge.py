@@ -53,6 +53,8 @@ async def update_pickup(
     if context.role == "DRIVER":
         if payload.driver_user_id is not None:
             raise HTTPException(status_code=403, detail="Drivers cannot reassign deliveries")
+        if payload.address_line is not None or payload.notes is not None:
+            raise HTTPException(status_code=403, detail="Drivers may only update pickup status")
         if payload.status not in PICKUP_STATUSES:
             raise HTTPException(status_code=422, detail="Invalid pickup status")
         q = client.table("pickup_deliveries").select("id,driver_user_id,status").eq("tenant_id", str(context.tenant_id)).eq("id", str(delivery_id)).eq("driver_user_id", str(user.sub)).limit(1)
@@ -84,6 +86,27 @@ async def update_pickup(
     if event and previous_status is not None and previous_status != payload.status:
         await notify_status_event(context.tenant_id, str(rows[0]["appointment_id"]), event)
     return rows[0]
+
+
+@router.delete("/pickup-deliveries/{delivery_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["pickup"])
+async def delete_pickup(
+    tenant_id: UUID,
+    delivery_id: UUID,
+    context: TenantContext = Depends(require_module("pickup_delivery")),
+    _admin_mfa: TenantContext = Depends(require_tenant_admin_mfa()),
+    user: AuthenticatedUser = Depends(get_current_user),
+    client: Client = Depends(get_authenticated_supabase),
+) -> None:
+    """Remove the leva e traz of an appointment; the appointment stays and is marked as without pickup."""
+    if context.role not in {"TENANT_ADMIN", "MANAGER"}:
+        raise HTTPException(status_code=403, detail="Insufficient role")
+    rows = execute_query(client.table("pickup_deliveries").delete().eq("tenant_id", str(context.tenant_id)).eq("id", str(delivery_id)), operation="delete_pickup")
+    if not rows:
+        raise HTTPException(status_code=404, detail="Delivery not found")
+    appointment_id = rows[0].get("appointment_id")
+    if appointment_id:
+        execute_query(client.table("appointments").update({"requires_pickup": False}).eq("tenant_id", str(context.tenant_id)).eq("id", str(appointment_id)), operation="clear_appointment_pickup_flag")
+    await record_audit_log(tenant_id=context.tenant_id, actor_user_id=user.sub, action="pickup.delete", resource_type="pickup_delivery", resource_id=delivery_id)
 
 
 @router.get("/knowledge-base", tags=["knowledge-base"])
