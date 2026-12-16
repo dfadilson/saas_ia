@@ -40,7 +40,8 @@ export type ReengagementItem = { customer_id: string; customer_name: string; pho
 export type SupportTicket = { id: string; tenant_id: string; tenant_name?: string; created_by_email: string | null; title: string; description: string; status: "OPEN" | "IN_PROGRESS" | "RESOLVED"; created_at: string; updated_at: string };
 export type PickupDelivery = { id: string; tenant_id: string; appointment_id: string; driver_user_id: string | null; address_line: string; planned_pickup_at: string; planned_delivery_at: string; status: string; notes: string | null; created_at: string };
 export type Professional = { id: string; tenant_id: string; user_id: string | null; display_name: string; is_active: boolean };
-export type TenantSettings = { ai_auto_resume_minutes: number | null; appointment_buffer_minutes: number };
+export type TenantSettings = { ai_auto_resume_minutes: number | null; appointment_buffer_minutes: number; last_booking_lead_minutes: number };
+export type BusinessHoursDay = { weekday: number; opens_at: string | null; closes_at: string | null; is_closed: boolean };
 export type Availability = { professional_id: string | null; starts_at: string; ends_at: string };
 
 export class ApiError extends Error {
@@ -157,6 +158,8 @@ export const api = {
   approveKnowledge: (tenantId: string, entryId: string) => request<KnowledgeEntry>(`${tenantPath(tenantId, `knowledge-base/${encodeURIComponent(entryId)}/approve`)}`, { method: "POST", body: JSON.stringify({ status: "APPROVED" }) }),
   deleteAppointment: (tenantId: string, appointmentId: string) => request<void>(tenantPath(tenantId, `appointments/${encodeURIComponent(appointmentId)}`), { method: "DELETE" }),
   professionals: (tenantId: string) => request<Professional[]>(tenantPath(tenantId, "professionals")),
+  businessHours: (tenantId: string) => request<BusinessHoursDay[]>(tenantPath(tenantId, "business-hours")),
+  replaceBusinessHours: (tenantId: string, days: BusinessHoursDay[]) => request<void>(tenantPath(tenantId, "business-hours"), { method: "PUT", body: JSON.stringify({ days }) }),
   tenantSettings: (tenantId: string) => request<TenantSettings>(tenantPath(tenantId, "settings")),
   updateTenantSettings: (tenantId: string, payload: Partial<TenantSettings>) => request<TenantSettings>(tenantPath(tenantId, "settings"), { method: "PATCH", body: JSON.stringify(payload) }),
   pickups: (tenantId: string) => request<PickupDelivery[]>(tenantPath(tenantId, "pickup-deliveries")),

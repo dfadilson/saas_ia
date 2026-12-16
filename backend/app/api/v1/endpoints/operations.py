@@ -13,7 +13,7 @@ from app.security.auth import AuthenticatedUser, TenantContext, get_authenticate
 router = APIRouter(prefix="/tenants/{tenant_id}", tags=["operations"])
 
 
-_SETTINGS_COLUMNS = "ai_auto_resume_minutes,appointment_buffer_minutes"
+_SETTINGS_COLUMNS = "ai_auto_resume_minutes,appointment_buffer_minutes,last_booking_lead_minutes"
 
 
 @router.get("/settings")

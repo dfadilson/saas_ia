@@ -125,7 +125,7 @@ def attendant_professionals(client: Client, tenant_id: UUID, professional_id: UU
 def available_slots(client: Client, context: TenantContext, day_text: str, service_id: UUID, professional_id: UUID | None, user_id: UUID, duration_minutes: int | None = None, roster_client: Client | None = None, exclude_appointment_id: str | None = None) -> list[dict[str, Any]]:
     try:
         day = date_type.fromisoformat(day_text)
-        tenant = client.table("tenants").select("timezone,max_concurrent_appointments,appointment_buffer_minutes").eq("id", str(context.tenant_id)).limit(1).execute().data[0]
+        tenant = client.table("tenants").select("timezone,max_concurrent_appointments,appointment_buffer_minutes,last_booking_lead_minutes").eq("id", str(context.tenant_id)).limit(1).execute().data[0]
         timezone = ZoneInfo(tenant["timezone"])
     except (ValueError, KeyError, IndexError, TypeError):
         raise HTTPException(status_code=422, detail="Invalid tenant timezone or date") from None
@@ -150,6 +150,12 @@ def available_slots(client: Client, context: TenantContext, day_text: str, servi
         return []
     start_text = datetime.combine(day, time.fromisoformat(str(hours[0]["opens_at"])), tzinfo=timezone)
     end_text = datetime.combine(day, time.fromisoformat(str(hours[0]["closes_at"])), tzinfo=timezone)
+    try:
+        lead_minutes = max(0, int(tenant.get("last_booking_lead_minutes") or 0))
+    except (TypeError, ValueError):
+        lead_minutes = 0
+    # The last appointment of the day must start at least `lead_minutes` before closing (besides ending by closing).
+    latest_start = end_text - timedelta(minutes=lead_minutes)
     appointments = _rows(client.table("appointments").select("id,professional_id,starts_at,ends_at,status").eq("tenant_id", str(context.tenant_id)).lt("starts_at", end_text.astimezone(ZoneInfo("UTC")).isoformat()).gt("ends_at", start_text.astimezone(ZoneInfo("UTC")).isoformat()))
     if exclude_appointment_id:
         # Rescheduling: the appointment being moved must not block its own new time.
@@ -164,7 +170,7 @@ def available_slots(client: Client, context: TenantContext, day_text: str, servi
         ]
         for start_local, end_local in compute_slot_ranges(start_text, end_text, duration, pad_busy_ranges(busy, buffer_minutes), [end for _, end in pad_busy_ranges(busy, buffer_minutes)] if buffer_minutes else None):
             start_utc, end_utc = start_local.astimezone(ZoneInfo("UTC")), end_local.astimezone(ZoneInfo("UTC"))
-            if start_utc > datetime.now(ZoneInfo("UTC")):
+            if start_utc > datetime.now(ZoneInfo("UTC")) and start_local <= latest_start:
                 slots.append({"professional_id": professional["id"], "starts_at": start_utc.isoformat(), "ends_at": end_utc.isoformat()})
     max_concurrent = max(1, int(tenant.get("max_concurrent_appointments") or 1))
     unassigned_busy = [
@@ -176,6 +182,6 @@ def available_slots(client: Client, context: TenantContext, day_text: str, servi
     if professional_id is None and context.role != "PROFESSIONAL" and not professionals:
         for start_local, end_local in compute_capacity_slot_ranges(start_text, end_text, duration, pad_busy_ranges(unassigned_busy, buffer_minutes), max_concurrent, [end for _, end in pad_busy_ranges(unassigned_busy, buffer_minutes)] if buffer_minutes else None):
             start_utc, end_utc = start_local.astimezone(ZoneInfo("UTC")), end_local.astimezone(ZoneInfo("UTC"))
-            if start_utc > datetime.now(ZoneInfo("UTC")):
+            if start_utc > datetime.now(ZoneInfo("UTC")) and start_local <= latest_start:
                 slots.append({"professional_id": None, "starts_at": start_utc.isoformat(), "ends_at": end_utc.isoformat()})
     return slots

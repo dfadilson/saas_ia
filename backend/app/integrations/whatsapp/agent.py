@@ -169,6 +169,7 @@ class WhatsAppAgent:
             "Só informe preço ou duração depois de consultar quote_service para o pet em questão. Se o resultado disser que o serviço não se aplica à raça ou está indisponível, diga isso com clareza e sugira outro serviço; nunca estime um valor. Formate para WhatsApp: use apenas um asterisco para negrito (*texto*) e nunca dois (**texto**).",
             "Leva e traz (quando disponível): a busca ocorre 20 minutos antes e a entrega 20 minutos depois do serviço, e o cliente pode preferir trazer e buscar o pet. Ofereça horários com leva e traz somente os retornados por check_availability com requires_pickup=true. Se o cliente já tem um agendamento e quer incluir leva e traz, use add_pickup_to_appointment; nunca crie um segundo agendamento do mesmo serviço para isso. Ao pedir o endereço, se for apartamento ou condomínio, pergunte o bloco, o número do apartamento e se há complemento (ponto de referência, portaria). Se 'customer.address_line' do contexto tiver um endereço cadastrado, não peça o endereço do zero: mostre-o e pergunte se a busca continua sendo nesse mesmo endereço; se o cliente confirmar, use exatamente esse texto em pickup_address; se informar outro, use o novo (com bloco e apartamento quando for prédio). O endereço usado fica salvo no cadastro quando o agendamento é confirmado.",
             "Sempre que o cliente mencionar algo que a equipe precisa saber (pet bravo, precisa de focinheira, chora muito, tem medo, alergia, pedido especial), registre em 'notes' ao chamar create_appointment ou, se o agendamento já existe, com add_appointment_note. Escreva em uma frase curta e neutra, sem inventar nada que o cliente não disse.",
+            "Horário de funcionamento: use 'horario_funcionamento' do contexto para responder quando o estabelecimento abre, fecha ou não funciona. Nunca ofereça nem confirme horário fora dele ou em dia fechado. 'last_booking_lead_minutes' (se maior que 0) é quanto tempo antes do fechamento ocorre o último agendamento do dia; a ferramenta check_availability já aplica essa regra, então ofereça somente os horários que ela retornar e, se o cliente pedir um horário mais tarde, explique que o último atendimento do dia começa nesse limite.",
             "Nunca pergunte ao cliente qual profissional ou atendente ele prefere: o sistema consulta a agenda de todos e escolhe quem está livre. Só diga que não há horário quando check_availability não retornar nenhum horário livre. Existe um intervalo entre clientes configurado pelo estabelecimento; ele já está descontado dos horários retornados.",
             "Informe datas e horários sempre no formato local (dia da semana, DD/MM e HH:MM) usando os campos 'quando' e 'hora' retornados pelas ferramentas, e repita data e horário ao pedir a confirmação.",
             ("Você atende um pet shop: fale apenas de pets, banho, tosa e serviços do catálogo; nunca mencione barbearia, cabelo ou barba." if pet_business else "Você atende uma barbearia: fale apenas dos serviços do catálogo; nunca mencione pets, animais, banho e tosa ou raças."),
@@ -248,7 +249,7 @@ class WhatsAppAgent:
 
     def _load_context(self, tenant_id: UUID, conversation: dict[str, Any] | None = None) -> dict[str, Any]:
         db = self._db()
-        tenant = execute_query(db.table("tenants").select("name,timezone,vertical_type,enabled_modules").eq("id", str(tenant_id)).eq("is_active", True).limit(1), operation="whatsapp_tenant_context")
+        tenant = execute_query(db.table("tenants").select("name,timezone,vertical_type,enabled_modules,last_booking_lead_minutes").eq("id", str(tenant_id)).eq("is_active", True).limit(1), operation="whatsapp_tenant_context")
         if not tenant:
             raise RuntimeError("Tenant unavailable")
         tz = _tenant_zoneinfo(tenant[0].get("timezone"))
@@ -265,6 +266,7 @@ class WhatsAppAgent:
             "current_date_local": now_local.date().isoformat(),
             "current_weekday_local": now_local.strftime("%A"),
             "customer": customer[0] if customer else None,
+            "horario_funcionamento": self._business_hours_text(db, tenant_id),
             "pets": pets,
             "approved_policies": self._approved_policies(tenant_id),
         }
@@ -387,6 +389,23 @@ class WhatsAppAgent:
         starts = sorted({datetime.fromisoformat(slot["starts_at"]).astimezone(zone) for slot in slots})
         times = [{"hora": f"{moment:%H:%M}", "starts_at": moment.isoformat()} for moment in starts]
         return {"available": bool(times), "date": str(args["date"]), "day": _WEEKDAYS[starts[0].weekday()] if starts else None, "horarios_livres": times[:60], "price": str(quote.price), "duration_minutes": quote.duration_minutes, "requires_pickup": wants_pickup, "instruction": "Informe os horários no formato HH:MM exatamente como em 'hora'; ao propor, envie o 'starts_at' correspondente."}
+
+    @staticmethod
+    def _business_hours_text(db: Any, tenant_id: UUID) -> dict[str, str]:
+        """Weekly opening hours in plain Portuguese for the model; empty when none are configured."""
+        try:
+            rows = execute_query(db.table("tenant_business_hours").select("weekday,opens_at,closes_at,is_closed").eq("tenant_id", str(tenant_id)).order("weekday"), operation="whatsapp_business_hours")
+        except Exception as exc:  # noqa: BLE001 - context only; never block the answer
+            logger.warning("whatsapp_business_hours_failed error_type=%s", type(exc).__name__)
+            return {}
+        names = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"]
+        result: dict[str, str] = {}
+        for row in rows:
+            weekday = row.get("weekday")
+            if not isinstance(weekday, int) or not 0 <= weekday <= 6:
+                continue
+            result[names[weekday]] = "fechado" if row.get("is_closed") else f"{str(row.get('opens_at'))[:5]} às {str(row.get('closes_at'))[:5]}"
+        return result
 
     def _upsert_customer_and_pet(self, tenant_id: UUID, conversation: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
         db = self._db()

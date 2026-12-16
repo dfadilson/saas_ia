@@ -13,6 +13,7 @@ class StrictModel(BaseModel):
 class TenantSettingsUpdate(StrictModel):
     ai_auto_resume_minutes: int | None = None
     appointment_buffer_minutes: int | None = Field(default=None, ge=0, le=120)
+    last_booking_lead_minutes: int | None = None
 
     @model_validator(mode="after")
     def validate_settings(self) -> "TenantSettingsUpdate":
@@ -22,6 +23,8 @@ class TenantSettingsUpdate(StrictModel):
             raise ValueError("ai_auto_resume_minutes must be 10, 30, 1440 or null")
         if "appointment_buffer_minutes" in self.model_fields_set and self.appointment_buffer_minutes is None:
             raise ValueError("appointment_buffer_minutes cannot be null")
+        if "last_booking_lead_minutes" in self.model_fields_set and self.last_booking_lead_minutes not in (0, 15, 30, 60, 120):
+            raise ValueError("last_booking_lead_minutes must be 0, 15, 30, 60 or 120")
         return self
 
 

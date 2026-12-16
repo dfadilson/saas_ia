@@ -157,6 +157,7 @@ export default function SettingsPage() {
           )}
         </Panel>
         <AssistantSettingsPanel />
+        <BusinessHoursPanel />
         <WhatsAppConnectionPanel />
       </div>
     </>
@@ -229,6 +230,109 @@ function AssistantSettingsPanel() {
           <span className="mt-1 block text-[11px] font-normal leading-5 text-slate-500">Tempo reservado após cada atendimento para atrasos. Ex.: cliente das 14h às 15h com 10 minutos libera o próximo às 15h10.</span>
         </label>
         <button disabled={!loaded || busy} className="rounded-xl bg-blue-800 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50">{busy ? "Salvando..." : "Salvar configurações"}</button>
+        {feedback && <p role={feedback.kind === "error" ? "alert" : "status"} className={`rounded-lg p-3 text-sm ${feedback.kind === "error" ? "bg-rose-50 text-rose-800" : "bg-blue-50 text-blue-800"}`}>{feedback.text}</p>}
+      </form>
+    </Panel>
+  );
+}
+
+const weekdayLabels = ["Domingo", "Segunda-feira", "Terça-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira", "Sábado"];
+const leadOptions: { value: string; label: string }[] = [
+  { value: "0", label: "Sem regra extra (o atendimento só precisa terminar até o fechamento)" },
+  { value: "15", label: "15 minutos antes do fechamento" },
+  { value: "30", label: "30 minutos antes do fechamento" },
+  { value: "60", label: "1 hora antes do fechamento" },
+  { value: "120", label: "2 horas antes do fechamento" },
+];
+type DayForm = { open: boolean; opens: string; closes: string };
+
+function defaultDays(): DayForm[] {
+  return weekdayLabels.map((_, weekday) => ({ open: weekday !== 0, opens: "09:00", closes: "18:00" }));
+}
+
+function BusinessHoursPanel() {
+  const { tenant } = usePortal();
+  const canManage = tenant ? ["TENANT_ADMIN", "MANAGER"].includes(tenant.role) : false;
+  const [days, setDays] = useState<DayForm[]>(defaultDays);
+  const [lead, setLead] = useState("0");
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: "saved" | "error"; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!tenant || !canManage) return;
+    let active = true;
+    Promise.all([api.businessHours(tenant.tenant_id), api.tenantSettings(tenant.tenant_id)]).then(([rows, settings]) => {
+      if (!active) return;
+      const next = defaultDays();
+      for (const row of rows) {
+        if (row.weekday < 0 || row.weekday > 6) continue;
+        next[row.weekday] = row.is_closed ? { ...next[row.weekday], open: false } : { open: true, opens: (row.opens_at ?? "09:00").slice(0, 5), closes: (row.closes_at ?? "18:00").slice(0, 5) };
+      }
+      setDays(next);
+      setLead(String(settings.last_booking_lead_minutes ?? 0));
+      setLoaded(true);
+    }).catch((cause: unknown) => {
+      if (active) setFeedback({ kind: "error", text: cause instanceof Error ? cause.message : "Não foi possível carregar os horários." });
+    });
+    return () => { active = false; };
+  }, [tenant, canManage]);
+
+  function change(weekday: number, patch: Partial<DayForm>) {
+    setDays((current) => current.map((day, index) => (index === weekday ? { ...day, ...patch } : day)));
+    setFeedback(null);
+  }
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!tenant || !canManage) return;
+    const invalid = days.findIndex((day) => day.open && (!day.opens || !day.closes || day.closes <= day.opens));
+    if (invalid >= 0) {
+      setFeedback({ kind: "error", text: `${weekdayLabels[invalid]}: informe a abertura e um fechamento depois dela, ou marque "Não trabalhamos".` });
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await api.replaceBusinessHours(tenant.tenant_id, days.map((day, weekday) => day.open ? { weekday, opens_at: day.opens, closes_at: day.closes, is_closed: false } : { weekday, opens_at: null, closes_at: null, is_closed: true }));
+      await api.updateTenantSettings(tenant.tenant_id, { last_booking_lead_minutes: Number(lead) });
+      setFeedback({ kind: "saved", text: "Horário de funcionamento salvo. A agenda e a IA já usam as novas regras." });
+    } catch (cause) {
+      setFeedback({ kind: "error", text: cause instanceof Error ? cause.message : "Não foi possível salvar." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!tenant || !canManage) return null;
+  const field = "mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-sm outline-none focus:border-blue-700 disabled:opacity-60";
+  const timeField = "w-28 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-sm outline-none focus:border-blue-700 disabled:opacity-50";
+  return (
+    <Panel title="Horário de funcionamento" subtitle="Dias e horários em que a agenda e a IA aceitam agendamentos">
+      <form onSubmit={save} className="space-y-4">
+        <ul className="divide-y divide-slate-100">
+          {days.map((day, weekday) => (
+            <li key={weekday} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
+              <span className="w-32 text-sm font-semibold text-slate-800">{weekdayLabels[weekday]}</span>
+              <label className="flex items-center gap-2 text-xs text-slate-600">
+                <input type="checkbox" disabled={!loaded || busy} checked={!day.open} onChange={(event) => change(weekday, { open: !event.target.checked })} />
+                Não trabalhamos
+              </label>
+              <span className={`flex items-center gap-2 text-xs text-slate-600 ${day.open ? "" : "invisible"}`}>
+                <input type="time" aria-label={`Abertura de ${weekdayLabels[weekday]}`} disabled={!loaded || busy || !day.open} className={timeField} value={day.opens} onChange={(event) => change(weekday, { opens: event.target.value })} />
+                às
+                <input type="time" aria-label={`Fechamento de ${weekdayLabels[weekday]}`} disabled={!loaded || busy || !day.open} className={timeField} value={day.closes} onChange={(event) => change(weekday, { closes: event.target.value })} />
+              </span>
+            </li>
+          ))}
+        </ul>
+        <label className="block text-xs font-semibold">Marcar o último cliente do dia
+          <select disabled={!loaded || busy} className={field} value={lead} onChange={(event) => { setLead(event.target.value); setFeedback(null); }}>
+            {leadOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </select>
+          <span className="mt-1 block text-[11px] font-normal leading-5 text-slate-500">Ex.: fechando às 18h e escolhendo &ldquo;1 hora antes&rdquo;, o último atendimento começa às 17h. Vale para a agenda e para a IA.</span>
+        </label>
+        <button disabled={!loaded || busy} className="rounded-xl bg-blue-800 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50">{busy ? "Salvando..." : "Salvar horário de funcionamento"}</button>
         {feedback && <p role={feedback.kind === "error" ? "alert" : "status"} className={`rounded-lg p-3 text-sm ${feedback.kind === "error" ? "bg-rose-50 text-rose-800" : "bg-blue-50 text-blue-800"}`}>{feedback.text}</p>}
       </form>
     </Panel>
