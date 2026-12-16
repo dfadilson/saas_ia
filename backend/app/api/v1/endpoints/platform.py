@@ -84,6 +84,7 @@ async def create_platform_tenant(
 ) -> dict[str, Any]:
     modules = _validate_modules(payload.vertical_type, payload.enabled_modules)
     invited_id: UUID | None = None
+    stage = "auth_user"
     try:
         owner_email = f"{payload.owner_username}@iadeveloper.cloud"
         invite = await asyncio.to_thread(service_client.auth.admin.create_user, {
@@ -92,6 +93,7 @@ async def create_platform_tenant(
             "email_confirm": True,
         })
         invited_id = _user_id_from_response(invite)
+        stage = "create_tenant_rpc"
         result = await asyncio.to_thread(
             lambda: client.rpc(
                 "create_tenant_for_platform_owner",
@@ -108,6 +110,8 @@ async def create_platform_tenant(
     except HTTPException:
         raise
     except Exception as exc:
+        # Operator diagnostics only: the response below stays generic and the password never reaches the log.
+        logger.warning("platform_tenant_create_failed stage=%s error_type=%s code=%s detail=%s", stage, type(exc).__name__, getattr(exc, "code", None), str(exc).replace(payload.owner_password, "***")[:300])
         if invited_id is not None:
             try:
                 await asyncio.to_thread(service_client.auth.admin.delete_user, str(invited_id))
