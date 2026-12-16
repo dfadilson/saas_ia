@@ -36,6 +36,7 @@ export type Appointment = { id: string; tenant_id: string; customer_id: string; 
 export type Conversation = { id: string; tenant_id: string; customer_id: string | null; pet_id: string | null; customer_name: string | null; pet_name: string | null; remote_phone_e164: string; mode: "AI_ACTIVE" | "HUMAN_HANDOFF" | "CLOSED"; assigned_user_id: string | null; created_at: string; updated_at: string };
 export type ChatMessage = { id: string; direction: "INBOUND" | "OUTBOUND"; sender_type: string; content: string; created_at: string };
 export type KnowledgeEntry = { id: string; tenant_id: string; category: string; question_or_topic: string; answer_or_rule: string; status: "DRAFT" | "APPROVED" | "ARCHIVED"; approved_by: string | null; approved_at: string | null; created_at: string };
+export type ReengagementItem = { customer_id: string; customer_name: string; phone_e164: string; pet_id: string | null; pet_name: string | null; last_service_at: string; days_since: number; suggested_message: string };
 export type PickupDelivery = { id: string; tenant_id: string; appointment_id: string; driver_user_id: string | null; address_line: string; planned_pickup_at: string; planned_delivery_at: string; status: string; notes: string | null; created_at: string };
 export type Professional = { id: string; tenant_id: string; user_id: string | null; display_name: string; is_active: boolean };
 export type TenantSettings = { ai_auto_resume_minutes: number | null; appointment_buffer_minutes: number };
@@ -112,6 +113,8 @@ export const api = {
   deleteMember: (tenantId: string, userId: string) => request<void>(`${tenantPath(tenantId, "members")}/${encodeURIComponent(userId)}`, { method: "DELETE" }),
   appointments: (tenantId: string, date: string) => request<Appointment[]>(`${tenantPath(tenantId, "appointments")}?date=${encodeURIComponent(date)}`),
   updateAppointmentStatus: (tenantId: string, appointmentId: string, status: string) => request<Record<string, string>>(`${tenantPath(tenantId, `appointments/${encodeURIComponent(appointmentId)}/status`)}`, { method: "PATCH", body: JSON.stringify({ status }) }),
+  reengagement: (tenantId: string, days = 30) => request<ReengagementItem[]>(`${tenantPath(tenantId, "reengagement")}?days=${days}`),
+  sendReengagement: (tenantId: string, customerId: string, text: string) => request<{ status: string }>(tenantPath(tenantId, "reengagement/send"), { method: "POST", body: JSON.stringify({ customer_id: customerId, text }) }),
   updateAppointment: (tenantId: string, appointmentId: string, payload: { starts_at?: string; professional_id?: string; notes?: string }) => request<Appointment>(tenantPath(tenantId, `appointments/${encodeURIComponent(appointmentId)}`), { method: "PATCH", body: JSON.stringify(payload) }),
   createAppointment: (tenantId: string, payload: Record<string, unknown>) => request<Appointment>(tenantPath(tenantId, "appointments"), { method: "POST", body: JSON.stringify(payload) }),
   services: (tenantId: string) => request<Service[]>(tenantPath(tenantId, "services")),
