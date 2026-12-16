@@ -17,7 +17,7 @@ const navItems: NavItem[] = [
   { href: "/instagram", label: "Instagram", symbol: "◎", roles: ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST"] },
   { href: "/leva-e-traz", label: "Leva e traz", symbol: "↗", roles: ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "DRIVER"], module: "pickup_delivery" },
   { href: "/servicos", label: "Serviços", symbol: "✳", roles: ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "PROFESSIONAL"] },
-  { href: "/racas", label: "Guia de raças", symbol: "♧", roles: ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "PROFESSIONAL"], module: "pets" },
+  { href: "/guia-de-pets", label: "Guia de Pets", symbol: "♧", roles: ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "PROFESSIONAL"], module: "pets" },
   { href: "/conhecimento", label: "Conhecimento IA", symbol: "◇", roles: ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST"] },
   { href: "/faturamento", label: "Faturamento", symbol: "¤", roles: ["TENANT_ADMIN", "MANAGER"] },
   { href: "/configuracoes", label: "Configurações", symbol: "⚙", roles: ["TENANT_ADMIN", "MANAGER"] },
@@ -72,7 +72,7 @@ export function PortalShell({ children }: Props) {
   }, []);
 
   const visibleItems = useMemo(() => navItems.filter((item) => {
-    if (["/racas", "/leva-e-traz"].includes(item.href) && tenant?.vertical_type !== "PETSHOP") return false;
+    if (["/guia-de-pets", "/leva-e-traz"].includes(item.href) && tenant?.vertical_type !== "PETSHOP") return false;
     // Serviços is a pluggable module: on by default for barbershops, opt-in for pet shops (which use the Guia de Pets).
     if (item.href === "/servicos") {
       const flag = tenant?.enabled_modules.services;
