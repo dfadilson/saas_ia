@@ -11,6 +11,7 @@ class InboundWhatsAppMessage:
     sender_name: str | None
     text_content: str
     from_me: bool
+    media_type: str | None = None  # "audio" or "image" when the customer sent a voice note or a photo
 
 
 class WhatsAppProviderAdapter(ABC):

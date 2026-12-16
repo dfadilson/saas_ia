@@ -16,7 +16,9 @@ from app.core.supabase import get_service_supabase_client
 from app.services.ai_agent import PetShopAIAgent
 from app.services.ai_resume import should_auto_resume
 from app.integrations.whatsapp.agent import process_customer_message
+from app.integrations.whatsapp.base import InboundWhatsAppMessage
 from app.integrations.whatsapp.evolution import CONNECTION_STATE_TO_STATUS, EvolutionAPIAdapter
+from app.integrations.whatsapp.media import media_to_text
 from app.security.auth import AuthenticatedUser, TenantContext, get_authenticated_supabase, get_current_user, require_roles
 
 logger = logging.getLogger(__name__)
@@ -27,6 +29,20 @@ MAX_WEBHOOK_BYTES = 1_000_000
 
 def _channel(client: Any, instance: str) -> list[dict[str, Any]]:
     return execute_query(client.table("whatsapp_channels").select("id,tenant_id,instance_name,webhook_secret_hash,is_active").eq("instance_name", instance).eq("provider", "EVOLUTION_API").eq("is_active", True).limit(1), operation="resolve_whatsapp_channel")
+
+
+def _media_content(message: InboundWhatsAppMessage, described: str | None) -> tuple[str, str | None]:
+    """Text stored (and given to the AI) for a voice note or photo, plus a fixed reply when it could not be read."""
+    caption = message.text_content.strip()
+    if message.media_type == "audio":
+        if described:
+            return f"🎤 Áudio do cliente (transcrição): {described}", None
+        return "🎤 Áudio do cliente (não foi possível transcrever)", "Não consegui ouvir seu áudio 😕 Pode me mandar por escrito, por favor?"
+    if described:
+        return f"📷 Imagem do cliente (descrição automática): {described}" + (f"\nLegenda: {caption}" if caption else ""), None
+    if caption:
+        return f"📷 Imagem do cliente (não foi possível abrir)\nLegenda: {caption}", None
+    return "📷 Imagem do cliente (não foi possível abrir)", "Recebi sua imagem, mas não consegui abri-la 😕 Pode me explicar por escrito o que precisa?"
 
 
 async def _insert_message(client: Any, data: dict[str, Any]) -> bool:
@@ -177,7 +193,12 @@ async def evolution_webhook(request: Request, provider: str = "evolution", x_web
         else:
             rows = await asyncio.to_thread(execute_query, service.table("conversations").insert({"tenant_id": channel["tenant_id"], "channel_id": channel["id"], "customer_id": customer_id, "remote_phone_e164": message.remote_phone_e164}).select("*"), operation="create_whatsapp_conversation")
             conversation = rows[0]
-        inserted = await _insert_message(service, {"tenant_id": channel["tenant_id"], "conversation_id": conversation["id"], "external_message_id": message.external_message_id, "direction": "INBOUND", "sender_type": "CUSTOMER", "content": message.text_content})
+        content, fixed_reply = message.text_content, None
+        if message.media_type:
+            # The instance comes from the authenticated channel row, never from the payload.
+            described = await media_to_text(adapter, channel["instance_name"], message)
+            content, fixed_reply = _media_content(message, described)
+        inserted = await _insert_message(service, {"tenant_id": channel["tenant_id"], "conversation_id": conversation["id"], "external_message_id": message.external_message_id, "direction": "INBOUND", "sender_type": "CUSTOMER", "content": content})
         if not inserted:
             continue
         processed += 1
@@ -185,7 +206,10 @@ async def evolution_webhook(request: Request, provider: str = "evolution", x_web
             conversation = {**conversation, "mode": "AI_ACTIVE", "assigned_user_id": None}
         if conversation["mode"] != "AI_ACTIVE":
             continue
-        reply, handoff = await process_customer_message(tenant_id=UUID(channel["tenant_id"]), conversation=conversation, text=message.text_content, agent=PetShopAIAgent())
+        if fixed_reply:
+            reply, handoff = fixed_reply, False
+        else:
+            reply, handoff = await process_customer_message(tenant_id=UUID(channel["tenant_id"]), conversation=conversation, text=content, agent=PetShopAIAgent())
         if handoff:
             await asyncio.to_thread(execute_query, service.table("conversations").update({"mode": "HUMAN_HANDOFF", "pending_appointment": None, "pending_appointment_expires_at": None}).eq("tenant_id", channel["tenant_id"]).eq("id", conversation["id"]), operation="whatsapp_handoff")
             await asyncio.to_thread(execute_query, service.table("audit_logs").insert({"tenant_id": channel["tenant_id"], "actor_type": "SYSTEM", "action": "whatsapp.handoff", "resource_type": "conversation", "resource_id": conversation["id"], "metadata": {"source": "AI"}}), operation="audit_whatsapp_handoff")

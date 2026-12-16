@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import hmac
 import logging
@@ -100,7 +101,8 @@ class EvolutionAPIAdapter(WhatsAppProviderAdapter):
             if phone is None:
                 continue
             text = self._extract_text(message)
-            if not text:
+            media_type = "audio" if isinstance(message.get("audioMessage"), Mapping) else ("image" if isinstance(message.get("imageMessage"), Mapping) else None)
+            if not text and (media_type is None or from_me):
                 continue
             push_name = item.get("pushName") or item.get("verifiedBizName")
             messages.append(
@@ -109,8 +111,9 @@ class EvolutionAPIAdapter(WhatsAppProviderAdapter):
                     external_message_id=external_id.strip(),
                     remote_phone_e164=phone,
                     sender_name=push_name.strip()[:160] if isinstance(push_name, str) and push_name.strip() else None,
-                    text_content=text[:10000],
+                    text_content=(text or "")[:10000],
                     from_me=from_me,
+                    media_type=None if from_me else media_type,
                 )
             )
         return messages
@@ -243,6 +246,23 @@ class EvolutionAPIAdapter(WhatsAppProviderAdapter):
         data = await self._call("POST", f"/chat/fetchProfilePictureUrl/{quote(instance_name, safe='')}", json={"number": phone_e164.lstrip("+")})
         url = data.get("profilePictureUrl") if isinstance(data, Mapping) else None
         return url if isinstance(url, str) and url.startswith("https://") and len(url) <= 2000 else None
+
+    async def fetch_media(self, instance_name: str, message_id: str) -> tuple[bytes, str] | None:
+        """Download a received voice note or photo as (bytes, mime type); the file is never persisted."""
+        data = await self._call("POST", f"/chat/getBase64FromMediaMessage/{quote(instance_name, safe='')}", json={"message": {"key": {"id": message_id}}, "convertToMp4": False})
+        raw = data.get("base64") if isinstance(data, Mapping) else None
+        mime = data.get("mimetype") if isinstance(data, Mapping) else None
+        if not isinstance(raw, str) or not isinstance(mime, str) or not raw:
+            return None
+        if raw.startswith("data:") and "," in raw:
+            raw = raw.split(",", 1)[1]
+        if len(raw) > 9_000_000:  # ~6.7 MB decoded: refuse before decoding
+            return None
+        try:
+            decoded = base64.b64decode(raw, validate=False)
+        except ValueError:
+            return None
+        return decoded, mime.split(";", 1)[0].strip().lower()
 
     async def delete_instance(self, instance_name: str) -> None:
         await self._call("DELETE", f"/instance/delete/{quote(instance_name, safe='')}")
