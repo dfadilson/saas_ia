@@ -4,6 +4,7 @@ import { Suspense, useCallback, useEffect, useRef, useState, type FormEvent } fr
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { api, type ChatMessage, type Conversation } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
+import { Avatar } from "@/components/avatar";
 import { InlineError, LoadingRows, PageTitle, StatusPill } from "@/components/page-title";
 import { usePortal } from "@/components/portal-context";
 
@@ -106,7 +107,6 @@ function WhatsAppContent() {
     finally { setBusy(false); }
   }
 
-  const initial = (conversation: Conversation) => (conversation.customer_name || conversation.remote_phone_e164).trim().slice(0, 1).toUpperCase();
 
   return <>
     <div className={selected ? "hidden lg:block" : ""}>
@@ -126,7 +126,7 @@ function WhatsAppContent() {
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           {loading ? <div className="p-4"><LoadingRows /></div> : conversations.length === 0 ? <div className="p-7 text-center text-xs leading-5 text-slate-500">Nenhuma conversa neste filtro.</div> : conversations.map((conversation) => <button key={conversation.id} onClick={() => openConversation(conversation.id)} className={`flex w-full items-start gap-3 border-b border-slate-50 p-4 text-left hover:bg-slate-50 ${selected === conversation.id ? "bg-blue-50/60" : ""}`}>
-            <span className="grid size-10 shrink-0 place-items-center rounded-full bg-blue-100 text-xs font-bold text-blue-800">{initial(conversation)}</span>
+            <Avatar name={conversation.customer_name || conversation.remote_phone_e164} photoUrl={conversation.customer_photo_url} />
             <span className="min-w-0 flex-1">
               <span className="flex items-center justify-between gap-2">
                 <span className="truncate text-sm font-semibold text-slate-800">{conversation.customer_name || conversation.remote_phone_e164}</span>
@@ -144,7 +144,7 @@ function WhatsAppContent() {
             <div className="flex flex-wrap items-center gap-x-3 gap-y-3">
               <div className="flex min-w-0 flex-1 items-center gap-3">
                 <button onClick={closeConversation} aria-label="Voltar para conversas" title="Voltar para conversas" className="grid size-10 shrink-0 place-items-center rounded-lg border border-slate-200 text-base font-semibold text-slate-600 lg:hidden">←</button>
-                <span className="grid size-10 shrink-0 place-items-center rounded-full bg-blue-100 text-xs font-bold text-blue-800">{initial(current)}</span>
+                <Avatar name={current.customer_name || current.remote_phone_e164} photoUrl={current.customer_photo_url} />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-semibold">{current.customer_name || current.remote_phone_e164}</p>
                   <p className="truncate text-[11px] text-slate-500">{current.pet_name ? `Pet: ${current.pet_name} · ` : ""}{current.remote_phone_e164}</p>

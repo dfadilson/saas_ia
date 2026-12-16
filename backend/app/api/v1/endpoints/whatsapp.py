@@ -3,7 +3,7 @@ import hashlib
 import hmac
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -48,6 +48,41 @@ async def _send_and_store(client: Any, adapter: EvolutionAPIAdapter, channel: di
         "tenant_id": channel["tenant_id"], "conversation_id": conversation["id"],
         "direction": "OUTBOUND", "sender_type": sender, "content": text,
     }), operation="persist_whatsapp_reply")
+
+
+_PHOTO_REFRESH = timedelta(hours=24)
+_ECHO_WINDOW = timedelta(minutes=3)
+
+
+async def _refresh_profile_picture(service: Client, adapter: EvolutionAPIAdapter, channel: dict[str, Any], customer: dict[str, Any], phone: str) -> None:
+    """Best effort, at most once a day per contact; a provider failure never blocks the message flow."""
+    checked = customer.get("profile_picture_checked_at")
+    if checked:
+        try:
+            if datetime.now(UTC) - datetime.fromisoformat(str(checked).replace("Z", "+00:00")) < _PHOTO_REFRESH:
+                return
+        except ValueError:
+            pass
+    try:
+        url = await asyncio.wait_for(adapter.fetch_profile_picture_url(channel["instance_name"], phone), timeout=4)
+    except Exception as exc:
+        logger.warning("whatsapp_profile_picture_failed error_type=%s", type(exc).__name__)
+        return
+    await asyncio.to_thread(execute_query, service.table("customers").update({"profile_picture_url": url, "profile_picture_checked_at": datetime.now(UTC).isoformat()}).eq("tenant_id", channel["tenant_id"]).eq("id", customer["id"]), operation="whatsapp_profile_picture_save")
+
+
+async def _store_phone_message(service: Client, channel: dict[str, Any], message: Any) -> bool:
+    """A message typed on the phone: staff message in an existing conversation, never answered by the AI."""
+    conversations = await asyncio.to_thread(execute_query, service.table("conversations").select("id").eq("tenant_id", channel["tenant_id"]).eq("channel_id", channel["id"]).eq("remote_phone_e164", message.remote_phone_e164).limit(1), operation="resolve_phone_message_conversation")
+    if not conversations:
+        return False
+    conversation_id = conversations[0]["id"]
+    since = (datetime.now(UTC) - _ECHO_WINDOW).isoformat()
+    # Everything this system sends (AI, staff screen, notices) comes back as a fromMe event: skip those echoes.
+    echo = await asyncio.to_thread(execute_query, service.table("messages").select("id").eq("tenant_id", channel["tenant_id"]).eq("conversation_id", conversation_id).eq("direction", "OUTBOUND").eq("content", message.text_content).gte("created_at", since).limit(1), operation="check_whatsapp_echo")
+    if echo:
+        return False
+    return await _insert_message(service, {"tenant_id": channel["tenant_id"], "conversation_id": conversation_id, "external_message_id": message.external_message_id, "direction": "OUTBOUND", "sender_type": "HUMAN_AGENT", "content": message.text_content})
 
 
 async def _maybe_auto_resume(service: Client, tenant_id: str, conversation: dict[str, Any]) -> bool:
@@ -123,9 +158,14 @@ async def evolution_webhook(request: Request, provider: str = "evolution", x_web
     messages = adapter.parse_webhook(payload, headers)
     processed = 0
     for message in messages:
-        customer = await asyncio.to_thread(execute_query, service.table("customers").select("id,full_name").eq("tenant_id", channel["tenant_id"]).eq("phone_e164", message.remote_phone_e164).limit(1), operation="resolve_whatsapp_customer")
+        if message.from_me:
+            if await _store_phone_message(service, channel, message):
+                processed += 1
+            continue
+        customer = await asyncio.to_thread(execute_query, service.table("customers").select("id,full_name,profile_picture_checked_at").eq("tenant_id", channel["tenant_id"]).eq("phone_e164", message.remote_phone_e164).limit(1), operation="resolve_whatsapp_customer")
         if customer:
             customer_id = customer[0]["id"]
+            await _refresh_profile_picture(service, adapter, channel, customer[0], message.remote_phone_e164)
         else:
             # Explicitly leave lgpd_consent_at null. A WhatsApp message is not consent.
             new_customer = await asyncio.to_thread(execute_query, service.table("customers").insert({"tenant_id": channel["tenant_id"], "full_name": message.sender_name or "Cliente WhatsApp", "phone_e164": message.remote_phone_e164}).select("id"), operation="create_whatsapp_customer")
@@ -169,7 +209,7 @@ def list_conversations(tenant_id: UUID, mode: str | None = Query(default=None), 
     customer_ids = sorted({str(row["customer_id"]) for row in conversations if row.get("customer_id")})
     pet_ids = sorted({str(row["pet_id"]) for row in conversations if row.get("pet_id")})
     customers = execute_query(
-        client.table("customers").select("id,full_name")
+        client.table("customers").select("id,full_name,profile_picture_url")
         .eq("tenant_id", str(context.tenant_id)).in_("id", customer_ids),
         operation="list_conversation_customers",
     ) if customer_ids else []
@@ -179,9 +219,11 @@ def list_conversations(tenant_id: UUID, mode: str | None = Query(default=None), 
         operation="list_conversation_pets",
     ) if pet_ids else []
     customer_names = {str(row["id"]): row["full_name"] for row in customers}
+    customer_photos = {str(row["id"]): row.get("profile_picture_url") for row in customers}
     pet_names = {str(row["id"]): row["name"] for row in pets}
     for conversation in conversations:
         conversation["customer_name"] = customer_names.get(str(conversation.get("customer_id")))
+        conversation["customer_photo_url"] = customer_photos.get(str(conversation.get("customer_id")))
         conversation["pet_name"] = pet_names.get(str(conversation.get("pet_id")))
     return conversations
 

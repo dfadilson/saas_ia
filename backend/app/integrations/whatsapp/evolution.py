@@ -87,9 +87,8 @@ class EvolutionAPIAdapter(WhatsAppProviderAdapter):
             message = item.get("message")
             if not isinstance(key, Mapping) or not isinstance(message, Mapping):
                 continue
+            # Messages typed on the phone itself (fromMe) are kept: the endpoint stores them as staff messages.
             from_me = key.get("fromMe") is True
-            if from_me:
-                continue
             external_id = key.get("id")
             if not isinstance(external_id, str) or not external_id.strip():
                 continue
@@ -111,7 +110,7 @@ class EvolutionAPIAdapter(WhatsAppProviderAdapter):
                     remote_phone_e164=phone,
                     sender_name=push_name.strip()[:160] if isinstance(push_name, str) and push_name.strip() else None,
                     text_content=text[:10000],
-                    from_me=False,
+                    from_me=from_me,
                 )
             )
         return messages
@@ -238,6 +237,12 @@ class EvolutionAPIAdapter(WhatsAppProviderAdapter):
 
     async def logout_instance(self, instance_name: str) -> None:
         await self._call("DELETE", f"/instance/logout/{quote(instance_name, safe='')}")
+
+    async def fetch_profile_picture_url(self, instance_name: str, phone_e164: str) -> str | None:
+        """The contact's WhatsApp photo URL (temporary CDN link), or None when the contact has no public photo."""
+        data = await self._call("POST", f"/chat/fetchProfilePictureUrl/{quote(instance_name, safe='')}", json={"number": phone_e164.lstrip("+")})
+        url = data.get("profilePictureUrl") if isinstance(data, Mapping) else None
+        return url if isinstance(url, str) and url.startswith("https://") and len(url) <= 2000 else None
 
     async def delete_instance(self, instance_name: str) -> None:
         await self._call("DELETE", f"/instance/delete/{quote(instance_name, safe='')}")

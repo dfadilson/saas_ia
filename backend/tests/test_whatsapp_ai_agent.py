@@ -171,13 +171,74 @@ async def test_duplicate_external_message_is_not_reprocessed(client: AsyncClient
 
 
 @pytest.mark.asyncio
-async def test_from_me_message_is_ignored(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_phone_typed_message_is_stored_as_staff_without_calling_the_ai(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _whatsapp_fake()
     monkeypatch.setattr(whatsapp_endpoint, "get_service_supabase_client", lambda: fake)
+    monkeypatch.setattr(whatsapp_endpoint.PetShopAIAgent, "respond", lambda *_args, **_kwargs: pytest.fail("The AI must not answer the team's own message"))
     response = await client.post("/api/v1/webhooks/whatsapp/evolution", json=_incoming_payload(from_me=True), headers={"x-webhook-secret": "synthetic-hook-secret"})
     assert response.status_code == 200
+    assert response.json()["processed"] == 1
+    saved = [row for table, row in fake.inserted if table == "messages"]
+    assert len(saved) == 1
+    assert saved[0]["direction"] == "OUTBOUND" and saved[0]["sender_type"] == "HUMAN_AGENT"
+    assert saved[0]["conversation_id"] == "conversation-a"
+    assert not any(table == "customers" for table, _ in fake.inserted)
+
+
+@pytest.mark.asyncio
+async def test_echo_of_a_message_sent_by_the_system_is_not_duplicated(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _whatsapp_fake()
+    from datetime import UTC, datetime
+    fake.rows["messages"] = [{"id": "sent-by-ai", "tenant_id": str(TENANT_A), "conversation_id": "conversation-a", "direction": "OUTBOUND", "content": "Olá", "created_at": datetime.now(UTC).isoformat()}]
+    monkeypatch.setattr(whatsapp_endpoint, "get_service_supabase_client", lambda: fake)
+    response = await client.post("/api/v1/webhooks/whatsapp/evolution", json=_incoming_payload(from_me=True), headers={"x-webhook-secret": "synthetic-hook-secret"})
+    assert response.json()["processed"] == 0
+    assert not any(table == "messages" for table, _ in fake.inserted)
+
+
+@pytest.mark.asyncio
+async def test_phone_typed_message_without_a_conversation_is_ignored(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _whatsapp_fake()
+    fake.rows["conversations"] = []
+    monkeypatch.setattr(whatsapp_endpoint, "get_service_supabase_client", lambda: fake)
+    response = await client.post("/api/v1/webhooks/whatsapp/evolution", json=_incoming_payload(from_me=True), headers={"x-webhook-secret": "synthetic-hook-secret"})
     assert response.json()["processed"] == 0
     assert not fake.inserted
+
+
+@pytest.mark.asyncio
+async def test_inbound_message_refreshes_the_profile_photo_once_a_day(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _whatsapp_fake(mode="HUMAN_HANDOFF")
+    calls: list[str] = []
+
+    async def fetch(self: object, instance: str, phone: str) -> str:
+        calls.append(phone)
+        return "https://pps.whatsapp.net/synthetic.jpg"
+
+    monkeypatch.setattr(whatsapp_endpoint, "get_service_supabase_client", lambda: fake)
+    monkeypatch.setattr(whatsapp_endpoint.EvolutionAPIAdapter, "fetch_profile_picture_url", fetch)
+    headers = {"x-webhook-secret": "synthetic-hook-secret"}
+    payload = _incoming_payload()
+    await client.post("/api/v1/webhooks/whatsapp/evolution", json=payload, headers=headers)
+    assert calls == ["+5511999990001"]
+    assert fake.rows["customers"][0]["profile_picture_url"] == "https://pps.whatsapp.net/synthetic.jpg"
+    payload["data"]["key"]["id"] = "msg-2"
+    await client.post("/api/v1/webhooks/whatsapp/evolution", json=payload, headers=headers)
+    assert calls == ["+5511999990001"]  # checked less than 24 h ago
+
+
+@pytest.mark.asyncio
+async def test_profile_photo_provider_failure_does_not_block_the_message(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _whatsapp_fake(mode="HUMAN_HANDOFF")
+
+    async def boom(self: object, instance: str, phone: str) -> str:
+        raise RuntimeError("provider down")
+
+    monkeypatch.setattr(whatsapp_endpoint, "get_service_supabase_client", lambda: fake)
+    monkeypatch.setattr(whatsapp_endpoint.EvolutionAPIAdapter, "fetch_profile_picture_url", boom)
+    response = await client.post("/api/v1/webhooks/whatsapp/evolution", json=_incoming_payload(), headers={"x-webhook-secret": "synthetic-hook-secret"})
+    assert response.json()["processed"] == 1
+    assert "profile_picture_checked_at" not in fake.rows["customers"][0]
 
 
 @pytest.mark.asyncio
