@@ -170,6 +170,7 @@ async def evolution_webhook(request: Request, provider: str = "evolution", x_web
             # Explicitly leave lgpd_consent_at null. A WhatsApp message is not consent.
             new_customer = await asyncio.to_thread(execute_query, service.table("customers").insert({"tenant_id": channel["tenant_id"], "full_name": message.sender_name or "Cliente WhatsApp", "phone_e164": message.remote_phone_e164}).select("id"), operation="create_whatsapp_customer")
             customer_id = new_customer[0]["id"]
+            await _refresh_profile_picture(service, adapter, channel, {"id": customer_id}, message.remote_phone_e164)
         conversations = await asyncio.to_thread(execute_query, service.table("conversations").select("*").eq("tenant_id", channel["tenant_id"]).eq("channel_id", channel["id"]).eq("remote_phone_e164", message.remote_phone_e164).limit(1), operation="resolve_whatsapp_conversation")
         if conversations:
             conversation = conversations[0]

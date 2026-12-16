@@ -228,6 +228,24 @@ async def test_inbound_message_refreshes_the_profile_photo_once_a_day(client: As
 
 
 @pytest.mark.asyncio
+async def test_new_contact_gets_the_profile_photo_on_the_first_message(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _whatsapp_fake(mode="HUMAN_HANDOFF")
+    fake.rows["customers"] = []
+    calls: list[str] = []
+
+    async def fetch(self: object, instance: str, phone: str) -> str:
+        calls.append(phone)
+        return "https://pps.whatsapp.net/new.jpg"
+
+    monkeypatch.setattr(whatsapp_endpoint, "get_service_supabase_client", lambda: fake)
+    monkeypatch.setattr(whatsapp_endpoint.EvolutionAPIAdapter, "fetch_profile_picture_url", fetch)
+    response = await client.post("/api/v1/webhooks/whatsapp/evolution", json=_incoming_payload(), headers={"x-webhook-secret": "synthetic-hook-secret"})
+    assert response.json()["processed"] == 1
+    assert calls == ["+5511999990001"]
+    assert fake.rows["customers"][0]["profile_picture_url"] == "https://pps.whatsapp.net/new.jpg"
+
+
+@pytest.mark.asyncio
 async def test_profile_photo_provider_failure_does_not_block_the_message(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _whatsapp_fake(mode="HUMAN_HANDOFF")
 
