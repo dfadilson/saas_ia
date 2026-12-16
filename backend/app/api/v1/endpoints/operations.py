@@ -52,7 +52,10 @@ def list_professionals(
     context: TenantContext = Depends(require_roles({"TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "PROFESSIONAL"})),
     client: Client = Depends(get_authenticated_supabase),
 ) -> list[dict[str, Any]]:
-    return execute_query(client.table("professionals").select("id,tenant_id,user_id,display_name,is_active").eq("tenant_id", str(context.tenant_id)).order("display_name"), operation="list_professionals")
+    # Only team members with the attendant role own an agenda; the service client reads memberships, always scoped to this tenant.
+    from app.services.scheduling import attendant_professionals
+    rows = attendant_professionals(get_service_supabase_client(), context.tenant_id)
+    return [{"id": row["id"], "tenant_id": str(context.tenant_id), "user_id": row["user_id"], "display_name": row["display_name"], "is_active": True} for row in sorted(rows, key=lambda item: str(item["display_name"]).casefold())]
 
 
 @router.post("/professionals", status_code=status.HTTP_201_CREATED)

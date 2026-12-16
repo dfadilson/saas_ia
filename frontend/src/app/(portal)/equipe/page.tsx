@@ -6,7 +6,7 @@ import { InlineError, LoadingRows, PageTitle, Panel } from "@/components/page-ti
 import { usePortal } from "@/components/portal-context";
 
 const roles: TenantMember["role"][] = ["MANAGER", "RECEPTIONIST", "PROFESSIONAL", "DRIVER"];
-const roleName: Record<TenantMember["role"], string> = { TENANT_ADMIN: "Administrador do estabelecimento", MANAGER: "Gerente", RECEPTIONIST: "Atendimento", PROFESSIONAL: "Profissional", DRIVER: "Motorista" };
+const roleName: Record<TenantMember["role"], string> = { TENANT_ADMIN: "Administrador do estabelecimento", MANAGER: "Gerente", RECEPTIONIST: "Recepção", PROFESSIONAL: "Atendente", DRIVER: "Motorista" };
 const makePassword = () => { const groups = ["ABCDEFGHJKLMNPQRSTUVWXYZ", "abcdefghijkmnopqrstuvwxyz", "23456789", "!@#$%&*"]; const all = groups.join(""); const bytes = crypto.getRandomValues(new Uint8Array(20)); const values = groups.map((group, index) => group[bytes[index] % group.length]); for (let i = 4; i < 20; i++) values.push(all[bytes[i] % all.length]); for (let i = values.length - 1; i > 0; i--) { const j = bytes[20 - values.length + i] % (i + 1); [values[i], values[j]] = [values[j], values[i]]; } return values.join(""); };
 
 export default function TeamPage() {

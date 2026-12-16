@@ -22,8 +22,12 @@ class _Query:
 
 
 class _Client:
-    def __init__(self, *, professionals, appointments, buffer=10):
+    def __init__(self, *, professionals, appointments, buffer=10, inactive_members=()):
+        # Entries marked placeholder have no linked member; every other professional is an active attendant.
+        professionals = [dict(pro, user_id=None if pro.get("placeholder") else f"user-{pro['id']}") for pro in professionals]
+        members = [{"user_id": pro["user_id"]} for pro in professionals if pro["user_id"] and pro["id"] not in inactive_members]
         self._tables = {
+            "tenant_memberships": members,
             "tenants": [{"timezone": "America/Sao_Paulo", "max_concurrent_appointments": 1, "appointment_buffer_minutes": buffer}],
             "services": [{"duration_minutes": 60}],
             "tenant_business_hours": [{"opens_at": "09:00:00", "closes_at": "18:00:00", "is_closed": False}],
@@ -121,6 +125,24 @@ def test_single_professional_never_gets_two_clients_at_once():
     slots = scheduling.available_slots(client, _context(), day.isoformat(), SERVICE, None, UUID(int=0), 60)
     assert not any(s["professional_id"] is None for s in slots)
     assert "14:30" not in _local_times(slots, PRO_A)
+
+
+def test_only_attendant_members_own_an_agenda():
+    day = _future_day()
+    client = _Client(
+        professionals=[{"id": PRO_A, "user_id": None, "placeholder": True}, {"id": PRO_B, "user_id": None}],
+        appointments=[],
+    )
+    slots = scheduling.available_slots(client, _context(), day.isoformat(), SERVICE, None, UUID(int=0), 60)
+    assert {s["professional_id"] for s in slots} == {PRO_B}
+    removed = _Client(professionals=[{"id": PRO_B, "user_id": None}], appointments=[], inactive_members=(PRO_B,))
+    slots = scheduling.available_slots(removed, _context(), day.isoformat(), SERVICE, None, UUID(int=0), 60)
+    assert {s["professional_id"] for s in slots} == {None}
+
+
+def test_attendant_list_excludes_placeholders():
+    client = _Client(professionals=[{"id": PRO_A, "user_id": None, "placeholder": True, "display_name": "Tosador Principal"}, {"id": PRO_B, "user_id": None, "display_name": "Ana"}], appointments=[])
+    assert [row["id"] for row in scheduling.attendant_professionals(client, TENANT)] == [PRO_B]
 
 
 def test_zero_interval_keeps_back_to_back_bookings():

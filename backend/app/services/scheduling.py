@@ -76,6 +76,22 @@ def _rows(query: Any) -> list[dict[str, Any]]:
     return result.data or []
 
 
+def attendant_professionals(client: Client, tenant_id: UUID, professional_id: UUID | None = None) -> list[dict[str, Any]]:
+    """Agendas belong to active team members with the attendant (PROFESSIONAL) role, oldest first.
+
+    Professional rows without a linked, active PROFESSIONAL member (e.g. legacy placeholders) own no agenda.
+    """
+    query = client.table("professionals").select("id,user_id,display_name").eq("tenant_id", str(tenant_id)).eq("is_active", True).order("created_at").order("id")
+    if professional_id:
+        query = query.eq("id", str(professional_id))
+    rows = [row for row in _rows(query) if row.get("user_id")]
+    if not rows:
+        return []
+    members = _rows(client.table("tenant_memberships").select("user_id").eq("tenant_id", str(tenant_id)).eq("role", "PROFESSIONAL").eq("is_active", True))
+    active_users = {str(member["user_id"]) for member in members}
+    return [row for row in rows if str(row["user_id"]) in active_users]
+
+
 def available_slots(client: Client, context: TenantContext, day_text: str, service_id: UUID, professional_id: UUID | None, user_id: UUID, duration_minutes: int | None = None) -> list[dict[str, Any]]:
     try:
         day = date_type.fromisoformat(day_text)
@@ -93,11 +109,8 @@ def available_slots(client: Client, context: TenantContext, day_text: str, servi
         buffer_minutes = max(0, int(tenant.get("appointment_buffer_minutes") if tenant.get("appointment_buffer_minutes") is not None else 10))
     except (TypeError, ValueError):
         buffer_minutes = 10
-    # Stable order (oldest first) so the first free professional is the one who receives the next client.
-    query = client.table("professionals").select("id,user_id").eq("tenant_id", str(context.tenant_id)).eq("is_active", True).order("created_at").order("id")
-    if professional_id:
-        query = query.eq("id", str(professional_id))
-    professionals = _rows(query)
+    # Stable order (oldest first) so the first free attendant is the one who receives the next client.
+    professionals = attendant_professionals(client, context.tenant_id, professional_id)
     if context.role == "PROFESSIONAL":
         linked = _rows(client.table("professionals").select("id").eq("tenant_id", str(context.tenant_id)).eq("user_id", str(user_id)).eq("is_active", True))
         own_ids = {row["id"] for row in linked}
