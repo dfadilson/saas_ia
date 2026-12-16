@@ -77,7 +77,7 @@ export default function AgendaPage() {
   const showPets = tenant?.vertical_type === "PETSHOP" && tenant.enabled_modules.pets === true;
   const professionalById = useMemo(() => new Map(professionals.map((professional) => [professional.id, professional.display_name])), [professionals]);
   const canPickAgenda = tenant ? ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST"].includes(tenant.role) && professionals.length > 0 : false;
-  const visibleAppointments = appointments.filter((appointment) => !canPickAgenda || agendaView === "ALL" || (agendaView === "NONE" ? !appointment.professional_id : appointment.professional_id === agendaView));
+  const visibleAppointments = appointments.filter((appointment) => !canPickAgenda || agendaView === "ALL" || appointment.professional_id === agendaView);
 
   async function updateStatus(appointmentId: string, status: string) {
     if (!tenant) return;
@@ -131,7 +131,6 @@ export default function AgendaPage() {
                 {professionals.map((professional) => (
                   <option key={professional.id} value={professional.id}>{professional.display_name}</option>
                 ))}
-                <option value="NONE">Sem profissional</option>
               </select>
             )}
             <input
@@ -154,10 +153,10 @@ export default function AgendaPage() {
               <thead>
                 <tr className="border-b border-slate-100 text-[10px] uppercase tracking-wider text-slate-400">
                   <th className="pb-3 font-semibold">Horário</th>
+                  {professionals.length > 0 && <th className="pb-3 font-semibold">Atendente</th>}
                   <th className="pb-3 font-semibold">Cliente</th>
                   {showPets && <th className="pb-3 font-semibold">Pet</th>}
                   <th className="pb-3 font-semibold">Serviço</th>
-                  {professionals.length > 0 && <th className="pb-3 font-semibold">Profissional</th>}
                   <th className="pb-3 font-semibold">Status</th>
                   {tenant?.role === "PROFESSIONAL" && <th className="pb-3 font-semibold">Atualizar</th>}
                 </tr>
@@ -176,6 +175,11 @@ export default function AgendaPage() {
                         {formatTime(appointment.starts_at, tenant?.timezone)} –{" "}
                         {formatTime(appointment.ends_at, tenant?.timezone)}
                       </td>
+                      {professionals.length > 0 && (
+                        <td className="py-4 text-sm font-medium text-blue-800">
+                          {appointment.professional_id ? professionalById.get(appointment.professional_id) ?? "—" : "—"}
+                        </td>
+                      )}
                       <td className="py-4 text-sm text-slate-700">
                         {customerById.get(appointment.customer_id) ?? "Cliente"}
                       </td>
@@ -187,11 +191,6 @@ export default function AgendaPage() {
                       <td className="py-4 text-sm text-slate-600">
                         {serviceById.get(appointment.service_id) ?? "Serviço"}
                       </td>
-                      {professionals.length > 0 && (
-                        <td className="py-4 text-sm text-slate-600">
-                          {appointment.professional_id ? professionalById.get(appointment.professional_id) ?? "Profissional" : "—"}
-                        </td>
-                      )}
                       <td className="py-4">
                         <StatusPill value={appointment.status} />
                       </td>
