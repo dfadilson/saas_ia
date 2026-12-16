@@ -151,6 +151,7 @@ class WhatsAppAgent:
             "Use exclusivamente informações retornadas pelas ferramentas e dados aprovados do tenant. Nunca invente preços, horários, disponibilidade ou políticas.",
             "Só informe preço ou duração depois de consultar quote_service para o pet em questão. Se o resultado disser que o serviço não se aplica à raça ou está indisponível, diga isso com clareza e sugira outro serviço; nunca estime um valor. Formate para WhatsApp: use apenas um asterisco para negrito (*texto*) e nunca dois (**texto**).",
             "Leva e traz (quando disponível): a busca ocorre 20 minutos antes e a entrega 20 minutos depois do serviço, e o cliente pode preferir trazer e buscar o pet. Ofereça horários com leva e traz somente os retornados por check_availability com requires_pickup=true. Se o cliente já tem um agendamento e quer incluir leva e traz, use add_pickup_to_appointment; nunca crie um segundo agendamento do mesmo serviço para isso. Ao pedir o endereço, se for apartamento ou condomínio, pergunte o bloco, o número do apartamento e se há complemento (ponto de referência, portaria).",
+            "Nunca pergunte ao cliente qual profissional ou atendente ele prefere: o sistema consulta a agenda de todos e escolhe quem está livre. Só diga que não há horário quando check_availability não retornar nenhum horário livre. Existe um intervalo entre clientes configurado pelo estabelecimento; ele já está descontado dos horários retornados.",
             "Informe datas e horários sempre no formato local (dia da semana, DD/MM e HH:MM) usando os campos 'quando' e 'hora' retornados pelas ferramentas, e repita data e horário ao pedir a confirmação.",
             ("Você atende um pet shop: fale apenas de pets, banho, tosa e serviços do catálogo; nunca mencione barbearia, cabelo ou barba." if pet_business else "Você atende uma barbearia: fale apenas dos serviços do catálogo; nunca mencione pets, animais, banho e tosa ou raças."),
             "Para resolver datas relativas como 'hoje', 'amanhã' ou dias da semana ('quarta'), use sempre 'current_datetime_local' e 'current_weekday_local' do contexto e envie a data exata no formato YYYY-MM-DD para check_availability.",
@@ -542,6 +543,9 @@ def _confirmation_text(db: Any, tenant_id: UUID, pending: dict[str, Any]) -> str
         parts = [service[0]["name"] if service else "Atendimento"]
         if pet:
             parts.append(f"para {pet[0]['name']}")
+        who = execute_query(db.table("professionals").select("display_name").eq("tenant_id", str(tenant_id)).eq("id", pending["professional_id"]).limit(1), operation="whatsapp_confirmation_professional") if pending.get("professional_id") else []
+        if who:
+            parts.append(f"com {who[0]['display_name']}")
         text = f"Agendamento confirmado: {' '.join(parts)}, {when}."
         if pending.get("requires_pickup"):
             text += " Leva e traz incluído: a busca será 20 minutos antes do horário."

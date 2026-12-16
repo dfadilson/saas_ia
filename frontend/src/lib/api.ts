@@ -37,6 +37,7 @@ export type Conversation = { id: string; tenant_id: string; customer_id: string 
 export type ChatMessage = { id: string; direction: "INBOUND" | "OUTBOUND"; sender_type: string; content: string; created_at: string };
 export type KnowledgeEntry = { id: string; tenant_id: string; category: string; question_or_topic: string; answer_or_rule: string; status: "DRAFT" | "APPROVED" | "ARCHIVED"; approved_by: string | null; approved_at: string | null; created_at: string };
 export type PickupDelivery = { id: string; tenant_id: string; appointment_id: string; driver_user_id: string | null; address_line: string; planned_pickup_at: string; planned_delivery_at: string; status: string; notes: string | null; created_at: string };
+export type Professional = { id: string; tenant_id: string; user_id: string | null; display_name: string; is_active: boolean };
 export type TenantSettings = { ai_auto_resume_minutes: number | null; appointment_buffer_minutes: number };
 export type Availability = { professional_id: string | null; starts_at: string; ends_at: string };
 
@@ -144,6 +145,7 @@ export const api = {
   knowledge: (tenantId: string) => request<KnowledgeEntry[]>(tenantPath(tenantId, "knowledge-base")),
   createKnowledge: (tenantId: string, payload: Record<string, unknown>) => request<KnowledgeEntry>(tenantPath(tenantId, "knowledge-base"), { method: "POST", body: JSON.stringify(payload) }),
   approveKnowledge: (tenantId: string, entryId: string) => request<KnowledgeEntry>(`${tenantPath(tenantId, `knowledge-base/${encodeURIComponent(entryId)}/approve`)}`, { method: "POST", body: JSON.stringify({ status: "APPROVED" }) }),
+  professionals: (tenantId: string) => request<Professional[]>(tenantPath(tenantId, "professionals")),
   tenantSettings: (tenantId: string) => request<TenantSettings>(tenantPath(tenantId, "settings")),
   updateTenantSettings: (tenantId: string, payload: Partial<TenantSettings>) => request<TenantSettings>(tenantPath(tenantId, "settings"), { method: "PATCH", body: JSON.stringify(payload) }),
   pickups: (tenantId: string) => request<PickupDelivery[]>(tenantPath(tenantId, "pickup-deliveries")),

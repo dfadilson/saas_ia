@@ -21,17 +21,28 @@ def compute_slot_ranges(
     closes_at: datetime,
     duration: timedelta,
     busy_ranges: list[tuple[datetime, datetime]],
+    extra_starts: list[datetime] | None = None,
 ) -> list[tuple[datetime, datetime]]:
-    """Build 15-minute-start slots, excluding half-open overlapping bookings."""
-    slots: list[tuple[datetime, datetime]] = []
-    cursor = starts_at
+    """Build 15-minute-start slots, excluding half-open overlapping bookings.
+
+    extra_starts adds off-grid candidates (the moment a padded booking ends) so 14h-15h plus a
+    10 minute interval really offers 15h10.
+    """
+    return [(start, start + duration) for start in _candidate_starts(starts_at, closes_at, duration, extra_starts)
+            if not any(start < busy_end and start + duration > busy_start for busy_start, busy_end in busy_ranges)]
+
+
+def _candidate_starts(starts_at: datetime, closes_at: datetime, duration: timedelta, extra_starts: list[datetime] | None) -> list[datetime]:
     step = timedelta(minutes=15)
+    candidates: set[datetime] = set()
+    cursor = starts_at
     while cursor + duration <= closes_at:
-        slot_end = cursor + duration
-        if not any(cursor < busy_end and slot_end > busy_start for busy_start, busy_end in busy_ranges):
-            slots.append((cursor, slot_end))
+        candidates.add(cursor)
         cursor += step
-    return slots
+    for extra in extra_starts or []:
+        if starts_at <= extra and extra + duration <= closes_at:
+            candidates.add(extra)
+    return sorted(candidates)
 
 
 def compute_capacity_slot_ranges(
@@ -40,18 +51,24 @@ def compute_capacity_slot_ranges(
     duration: timedelta,
     busy_ranges: list[tuple[datetime, datetime]],
     max_concurrent: int,
+    extra_starts: list[datetime] | None = None,
 ) -> list[tuple[datetime, datetime]]:
     """Build unassigned slots while respecting tenant concurrent capacity."""
     slots: list[tuple[datetime, datetime]] = []
-    cursor = starts_at
-    step = timedelta(minutes=15)
-    while cursor + duration <= closes_at:
-        slot_end = cursor + duration
-        overlapping = sum(1 for busy_start, busy_end in busy_ranges if cursor < busy_end and slot_end > busy_start)
+    for start in _candidate_starts(starts_at, closes_at, duration, extra_starts):
+        slot_end = start + duration
+        overlapping = sum(1 for busy_start, busy_end in busy_ranges if start < busy_end and slot_end > busy_start)
         if overlapping < max_concurrent:
-            slots.append((cursor, slot_end))
-        cursor += step
+            slots.append((start, slot_end))
     return slots
+
+
+def pad_busy_ranges(busy_ranges: list[tuple[datetime, datetime]], buffer_minutes: int) -> list[tuple[datetime, datetime]]:
+    """Widen every booking by the tenant's interval so neighbours keep a gap (14h-15h with 10 min frees 15h10)."""
+    if buffer_minutes <= 0:
+        return list(busy_ranges)
+    gap = timedelta(minutes=buffer_minutes)
+    return [(start - gap, end + gap) for start, end in busy_ranges]
 
 
 def _rows(query: Any) -> list[dict[str, Any]]:
@@ -62,7 +79,7 @@ def _rows(query: Any) -> list[dict[str, Any]]:
 def available_slots(client: Client, context: TenantContext, day_text: str, service_id: UUID, professional_id: UUID | None, user_id: UUID, duration_minutes: int | None = None) -> list[dict[str, Any]]:
     try:
         day = date_type.fromisoformat(day_text)
-        tenant = client.table("tenants").select("timezone,max_concurrent_appointments").eq("id", str(context.tenant_id)).limit(1).execute().data[0]
+        tenant = client.table("tenants").select("timezone,max_concurrent_appointments,appointment_buffer_minutes").eq("id", str(context.tenant_id)).limit(1).execute().data[0]
         timezone = ZoneInfo(tenant["timezone"])
     except (ValueError, KeyError, IndexError, TypeError):
         raise HTTPException(status_code=422, detail="Invalid tenant timezone or date") from None
@@ -72,7 +89,12 @@ def available_slots(client: Client, context: TenantContext, day_text: str, servi
     hours = _rows(client.table("tenant_business_hours").select("opens_at,closes_at,is_closed").eq("tenant_id", str(context.tenant_id)).eq("weekday", postgres_weekday(day)).limit(1))
     if not hours or hours[0]["is_closed"]:
         return []
-    query = client.table("professionals").select("id,user_id").eq("tenant_id", str(context.tenant_id)).eq("is_active", True)
+    try:
+        buffer_minutes = max(0, int(tenant.get("appointment_buffer_minutes") if tenant.get("appointment_buffer_minutes") is not None else 10))
+    except (TypeError, ValueError):
+        buffer_minutes = 10
+    # Stable order (oldest first) so the first free professional is the one who receives the next client.
+    query = client.table("professionals").select("id,user_id").eq("tenant_id", str(context.tenant_id)).eq("is_active", True).order("created_at").order("id")
     if professional_id:
         query = query.eq("id", str(professional_id))
     professionals = _rows(query)
@@ -93,7 +115,7 @@ def available_slots(client: Client, context: TenantContext, day_text: str, servi
             for row in appointments
             if row["professional_id"] == professional["id"] and row["status"] in BLOCKING_STATUSES
         ]
-        for start_local, end_local in compute_slot_ranges(start_text, end_text, duration, busy):
+        for start_local, end_local in compute_slot_ranges(start_text, end_text, duration, pad_busy_ranges(busy, buffer_minutes), [end for _, end in pad_busy_ranges(busy, buffer_minutes)] if buffer_minutes else None):
             start_utc, end_utc = start_local.astimezone(ZoneInfo("UTC")), end_local.astimezone(ZoneInfo("UTC"))
             if start_utc > datetime.now(ZoneInfo("UTC")):
                 slots.append({"professional_id": professional["id"], "starts_at": start_utc.isoformat(), "ends_at": end_utc.isoformat()})
@@ -103,8 +125,9 @@ def available_slots(client: Client, context: TenantContext, day_text: str, servi
         for row in appointments
         if row["professional_id"] is None and row["status"] in BLOCKING_STATUSES
     ]
-    if professional_id is None and context.role != "PROFESSIONAL":
-        for start_local, end_local in compute_capacity_slot_ranges(start_text, end_text, duration, unassigned_busy, max_concurrent):
+    # With active professionals every booking lands on one agenda; shared capacity is only for tenants without any.
+    if professional_id is None and context.role != "PROFESSIONAL" and not professionals:
+        for start_local, end_local in compute_capacity_slot_ranges(start_text, end_text, duration, pad_busy_ranges(unassigned_busy, buffer_minutes), max_concurrent, [end for _, end in pad_busy_ranges(unassigned_busy, buffer_minutes)] if buffer_minutes else None):
             start_utc, end_utc = start_local.astimezone(ZoneInfo("UTC")), end_local.astimezone(ZoneInfo("UTC"))
             if start_utc > datetime.now(ZoneInfo("UTC")):
                 slots.append({"professional_id": None, "starts_at": start_utc.isoformat(), "ends_at": end_utc.isoformat()})

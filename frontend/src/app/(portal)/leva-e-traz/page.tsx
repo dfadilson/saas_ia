@@ -33,6 +33,7 @@ export default function PickupAgendaPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
+  const [driverView, setDriverView] = useState("ALL");
   const available = Boolean(tenant && tenant.vertical_type === "PETSHOP" && tenant.enabled_modules.pickup_delivery === true);
   const canManage = tenant ? ["TENANT_ADMIN", "MANAGER"].includes(tenant.role) : false;
 
@@ -105,8 +106,9 @@ export default function PickupAgendaPage() {
 
   if (!tenant || !available) return <><PageTitle eyebrow="Logística essencial" title="Leva e traz" /><Panel title="Módulo indisponível"><p className="text-sm text-slate-600">Leva e traz não está habilitado para este estabelecimento.</p></Panel></>;
 
-  const buscas = stops.filter((stop) => stop.kind === "BUSCA").length;
-  const entregas = stops.length - buscas;
+  const visibleStops = stops.filter((stop) => driverView === "ALL" || (driverView === "NONE" ? !stop.pickup.driver_user_id : stop.pickup.driver_user_id === driverView));
+  const buscas = visibleStops.filter((stop) => stop.kind === "BUSCA").length;
+  const entregas = visibleStops.length - buscas;
   const subtitle = (() => { const parsed = new Date(`${date}T12:00:00Z`); return Number.isNaN(parsed.getTime()) ? date : formatDateLong(parsed, "UTC"); })();
 
   return <>
@@ -114,14 +116,21 @@ export default function PickupAgendaPage() {
     {error && <div className="mb-5"><InlineError message={error} /></div>}
     <Panel title={subtitle} subtitle={`${buscas} busca(s) · ${entregas} entrega(s)${canManage ? ` · ${drivers.length} motorista(s) ativo(s)` : ""}`}>
       <div className="mb-4 flex flex-wrap items-center gap-3">
+        {canManage && <label className="text-[10px] font-bold uppercase tracking-[.12em] text-slate-500">Agenda de
+          <select aria-label="Agenda do motorista" value={driverView} onChange={(event) => setDriverView(event.target.value)} className={`${field} ml-2`}>
+            <option value="ALL">Todos os motoristas</option>
+            {drivers.map((driver) => <option key={driver.user_id} value={driver.user_id}>{driver.email ?? driver.user_id.slice(0, 8)}</option>)}
+            <option value="NONE">Sem motorista</option>
+          </select>
+        </label>}
         <label className="text-[10px] font-bold uppercase tracking-[.12em] text-slate-500">Dia
           <input type="date" value={date} onChange={(event) => { if (event.target.value) setDate(event.target.value); }} className={`${field} ml-2`} />
         </label>
         {canManage && drivers.length === 0 && <p className="rounded-lg bg-amber-50 px-3 py-2 text-[11px] text-amber-900">Nenhum motorista cadastrado: o sistema considera um motorista. Cadastre motoristas em Equipe para liberar mais horários simultâneos.</p>}
       </div>
-      {loading ? <LoadingRows /> : stops.length === 0 ? <p className="py-10 text-center text-sm text-slate-500">Nenhuma busca ou entrega neste dia.</p> : (
+      {loading ? <LoadingRows /> : visibleStops.length === 0 ? <p className="py-10 text-center text-sm text-slate-500">Nenhuma busca ou entrega neste dia{driverView !== "ALL" ? " para esta agenda" : ""}.</p> : (
         <ul>
-          {stops.map((stop) => {
+          {visibleStops.map((stop) => {
             const appointment = appointments[stop.pickup.appointment_id];
             const customer = appointment ? customers[appointment.customer_id] : undefined;
             const pet = appointment?.pet_id ? pets[appointment.pet_id] : undefined;

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { api, type Appointment, type Availability, type Customer, type Pet, type Service } from "@/lib/api";
+import { api, type Appointment, type Availability, type Customer, type Pet, type Professional, type Service } from "@/lib/api";
 import { formatDateLong, formatTime, localDateInputValue } from "@/lib/format";
 import { InlineError, LoadingRows, PageTitle, Panel, StatusPill } from "@/components/page-title";
 import { usePortal } from "@/components/portal-context";
@@ -24,18 +24,23 @@ export default function AgendaPage() {
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
   const [statusBusy, setStatusBusy] = useState("");
+  const [professionals, setProfessionals] = useState<Professional[]>([]);
+  const [agendaView, setAgendaView] = useState("ALL");
 
   const load = useCallback(async () => {
     if (!tenant || !date) return;
     try {
-      const [items, serviceItems, customerItems, petItems] = await Promise.all([
+      const [items, serviceItems, customerItems, petItems, professionalItems] = await Promise.all([
         api.appointments(tenant.tenant_id, date),
         api.services(tenant.tenant_id),
         api.customers(tenant.tenant_id),
         tenant.vertical_type === "PETSHOP" && tenant.enabled_modules.pets
           ? api.pets(tenant.tenant_id)
           : Promise.resolve([] as Pet[]),
+        // Names of professionals are a convenience; the agenda still loads without them.
+        api.professionals(tenant.tenant_id).catch(() => [] as Professional[]),
       ]);
+      setProfessionals(professionalItems.filter((professional) => professional.is_active));
       setAppointments(items);
       setServices(serviceItems.filter((service) => service.is_active));
       setCustomers(customerItems);
@@ -70,6 +75,9 @@ export default function AgendaPage() {
   );
   const petById = useMemo(() => new Map(pets.map((pet) => [pet.id, pet.name])), [pets]);
   const showPets = tenant?.vertical_type === "PETSHOP" && tenant.enabled_modules.pets === true;
+  const professionalById = useMemo(() => new Map(professionals.map((professional) => [professional.id, professional.display_name])), [professionals]);
+  const canPickAgenda = tenant ? ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST"].includes(tenant.role) && professionals.length > 0 : false;
+  const visibleAppointments = appointments.filter((appointment) => !canPickAgenda || agendaView === "ALL" || (agendaView === "NONE" ? !appointment.professional_id : appointment.professional_id === agendaView));
 
   async function updateStatus(appointmentId: string, status: string) {
     if (!tenant) return;
@@ -111,18 +119,34 @@ export default function AgendaPage() {
         title="Atendimentos"
         subtitle={formatAgendaSubtitle(date)}
         action={
-          <input
-            aria-label="Dia da agenda"
-            type="date"
-            value={date}
-            onChange={(event) => setDate(event.target.value)}
-            className="rounded-lg border border-slate-200 px-3 py-2 text-xs outline-none focus:border-blue-700"
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            {canPickAgenda && (
+              <select
+                aria-label="Agenda do profissional"
+                value={agendaView}
+                onChange={(event) => setAgendaView(event.target.value)}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-blue-700"
+              >
+                <option value="ALL">Agenda geral (todos)</option>
+                {professionals.map((professional) => (
+                  <option key={professional.id} value={professional.id}>{professional.display_name}</option>
+                ))}
+                <option value="NONE">Sem profissional</option>
+              </select>
+            )}
+            <input
+              aria-label="Dia da agenda"
+              type="date"
+              value={date}
+              onChange={(event) => setDate(event.target.value)}
+              className="rounded-lg border border-slate-200 px-3 py-2 text-xs outline-none focus:border-blue-700"
+            />
+          </div>
         }
       >
         {loading ? (
           <LoadingRows />
-        ) : appointments.length === 0 ? (
+        ) : visibleAppointments.length === 0 ? (
           <EmptyAppointments onCreate={() => setOpen(true)} />
         ) : (
           <div className="overflow-x-auto">
@@ -133,12 +157,13 @@ export default function AgendaPage() {
                   <th className="pb-3 font-semibold">Cliente</th>
                   {showPets && <th className="pb-3 font-semibold">Pet</th>}
                   <th className="pb-3 font-semibold">Serviço</th>
+                  {professionals.length > 0 && <th className="pb-3 font-semibold">Profissional</th>}
                   <th className="pb-3 font-semibold">Status</th>
                   {tenant?.role === "PROFESSIONAL" && <th className="pb-3 font-semibold">Atualizar</th>}
                 </tr>
               </thead>
               <tbody>
-                {appointments.map((appointment) => {
+                {visibleAppointments.map((appointment) => {
                   const transitions =
                     appointment.status === "CONFIRMED"
                       ? ["IN_PROGRESS", "NO_SHOW"]
@@ -162,6 +187,11 @@ export default function AgendaPage() {
                       <td className="py-4 text-sm text-slate-600">
                         {serviceById.get(appointment.service_id) ?? "Serviço"}
                       </td>
+                      {professionals.length > 0 && (
+                        <td className="py-4 text-sm text-slate-600">
+                          {appointment.professional_id ? professionalById.get(appointment.professional_id) ?? "Profissional" : "—"}
+                        </td>
+                      )}
                       <td className="py-4">
                         <StatusPill value={appointment.status} />
                       </td>
@@ -211,6 +241,7 @@ export default function AgendaPage() {
           services={services}
           customers={customers}
           pets={pets}
+          professionalNames={professionalById}
           onClose={() => setOpen(false)}
           onCreated={() => {
             setOpen(false);
@@ -244,6 +275,7 @@ function AppointmentDialog({
   services,
   customers,
   pets,
+  professionalNames,
   onClose,
   onCreated,
 }: {
@@ -255,6 +287,7 @@ function AppointmentDialog({
   services: Service[];
   customers: Customer[];
   pets: Pet[];
+  professionalNames?: Map<string, string>;
   onClose: () => void;
   onCreated: () => void;
 }) {
@@ -463,7 +496,7 @@ function AppointmentDialog({
                   value={String(index)}
                 >
                   {formatTime(slot.starts_at, timeZone)}
-                  {slot.professional_id ? " · profissional atribuído" : " · capacidade geral"}
+                  {slot.professional_id ? ` · ${professionalNames?.get(slot.professional_id) ?? "profissional"}` : " · capacidade geral"}
                 </option>
               ))}
             </select>

@@ -74,7 +74,8 @@ async def create_appointment(
             item for item in candidates
             if datetime.fromisoformat(item["starts_at"]) == start_utc
             and datetime.fromisoformat(item["ends_at"]) == end_utc
-            and item["professional_id"] == (str(payload.professional_id) if payload.professional_id else None)
+            # Without a chosen professional the first free agenda (oldest professional) takes the client.
+            and (payload.professional_id is None or item["professional_id"] == str(payload.professional_id))
         ]
         if not exact:
             raise HTTPException(status_code=409, detail="Requested time is unavailable")
