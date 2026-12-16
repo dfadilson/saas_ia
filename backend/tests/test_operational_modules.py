@@ -176,7 +176,7 @@ async def test_appointment_pickup_is_linked_and_audited(operational_client: Asyn
     async def record_audit(**kwargs: object) -> None:
         audit_calls.append(kwargs)
 
-    def slots(*_: object) -> list[dict[str, object]]:
+    def slots(*_: object, **__: object) -> list[dict[str, object]]:
         return [{"professional_id": None, "starts_at": "2035-05-07T13:00:00+00:00", "ends_at": "2035-05-07T14:00:00+00:00"}]
 
     monkeypatch.setattr(scheduling, "available_slots", slots)
@@ -206,6 +206,33 @@ async def test_appointment_pickup_is_linked_and_audited(operational_client: Asyn
     assert delivery["address_line"] == "Rua Sintética, 123"
     assert audit_calls[0]["action"] == "appointment.create"
     assert audit_calls[0]["resource_id"] == UUID(appointment["id"])
+
+
+@pytest.mark.asyncio
+async def test_manager_deletes_only_own_tenant_appointment_and_roles_are_limited(operational_client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    audit_calls: list[dict[str, object]] = []
+
+    async def record_audit(**kwargs: object) -> None:
+        audit_calls.append(kwargs)
+
+    monkeypatch.setattr("app.api.v1.endpoints.appointments.record_audit_log", record_audit)
+    mine, other = "a7000000-0000-4000-8000-0000000000a1", "a7000000-0000-4000-8000-0000000000b2"
+    fake = FakeSupabase(role="MANAGER")
+    fake.rows["appointments"] = [
+        {"id": mine, "tenant_id": str(TENANT_A), "requires_pickup": False},
+        {"id": other, "tenant_id": str(uuid4()), "requires_pickup": False},
+    ]
+    override_auth(fake, user=make_user(aal="aal1"))
+    root = f"/api/v1/tenants/{TENANT_A}/appointments"
+    assert (await operational_client.delete(f"{root}/{other}")).status_code == 404
+    assert (await operational_client.delete(f"{root}/{mine}")).status_code == 204
+    assert [row["id"] for row in fake.rows["appointments"]] == [other]
+    assert audit_calls[0]["action"] == "appointment.delete"
+    receptionist = FakeSupabase(role="RECEPTIONIST")
+    receptionist.rows["appointments"] = [{"id": mine, "tenant_id": str(TENANT_A), "requires_pickup": False}]
+    override_auth(receptionist, user=make_user(aal="aal1"))
+    assert (await operational_client.delete(f"{root}/{mine}")).status_code == 403
+    assert receptionist.rows["appointments"]
 
 
 @pytest.mark.asyncio

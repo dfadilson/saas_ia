@@ -76,23 +76,53 @@ def _rows(query: Any) -> list[dict[str, Any]]:
     return result.data or []
 
 
+def _member_display_name(user_id: str) -> str:
+    try:
+        from app.core.supabase import get_service_supabase_client
+        response = get_service_supabase_client().auth.admin.get_user_by_id(user_id)
+        user = getattr(response, "user", None) or getattr(getattr(response, "data", None), "user", None)
+        email = getattr(user, "email", None)
+        if email:
+            return str(email).split("@", 1)[0][:160]
+    except Exception:
+        pass
+    return "Atendente"
+
+
 def attendant_professionals(client: Client, tenant_id: UUID, professional_id: UUID | None = None) -> list[dict[str, Any]]:
     """Agendas belong to active team members with the attendant (PROFESSIONAL) role, oldest first.
 
-    Professional rows without a linked, active PROFESSIONAL member (e.g. legacy placeholders) own no agenda.
+    The member list is the source of truth: a member promoted to attendant after creation gets an agenda row on
+    first use, and a returning member's inactive row is reactivated. Rows without an active attendant member
+    (e.g. legacy placeholders) own no agenda. Provisioning is best-effort and always scoped to this tenant.
     """
-    query = client.table("professionals").select("id,user_id,display_name").eq("tenant_id", str(tenant_id)).eq("is_active", True).order("created_at").order("id")
-    if professional_id:
-        query = query.eq("id", str(professional_id))
-    rows = [row for row in _rows(query) if row.get("user_id")]
-    if not rows:
-        return []
     members = _rows(client.table("tenant_memberships").select("user_id").eq("tenant_id", str(tenant_id)).eq("role", "PROFESSIONAL").eq("is_active", True))
     active_users = {str(member["user_id"]) for member in members}
-    return [row for row in rows if str(row["user_id"]) in active_users]
+    if not active_users:
+        return []
+    existing = _rows(client.table("professionals").select("id,user_id,display_name,is_active").eq("tenant_id", str(tenant_id)).order("created_at").order("id"))
+    linked = {str(row["user_id"]): row for row in existing if row.get("user_id")}
+    changed = False
+    for user_id in sorted(active_users):
+        row = linked.get(user_id)
+        try:
+            if row is None:
+                client.table("professionals").insert({"tenant_id": str(tenant_id), "user_id": user_id, "display_name": _member_display_name(user_id), "is_active": True}).execute()
+                changed = True
+            elif not row.get("is_active"):
+                client.table("professionals").update({"is_active": True}).eq("tenant_id", str(tenant_id)).eq("id", str(row["id"])).execute()
+                changed = True
+        except Exception:
+            continue
+    if changed:
+        existing = _rows(client.table("professionals").select("id,user_id,display_name,is_active").eq("tenant_id", str(tenant_id)).order("created_at").order("id"))
+    rows = [row for row in existing if row.get("user_id") and str(row["user_id"]) in active_users and row.get("is_active")]
+    if professional_id:
+        rows = [row for row in rows if str(row["id"]) == str(professional_id)]
+    return rows
 
 
-def available_slots(client: Client, context: TenantContext, day_text: str, service_id: UUID, professional_id: UUID | None, user_id: UUID, duration_minutes: int | None = None) -> list[dict[str, Any]]:
+def available_slots(client: Client, context: TenantContext, day_text: str, service_id: UUID, professional_id: UUID | None, user_id: UUID, duration_minutes: int | None = None, roster_client: Client | None = None) -> list[dict[str, Any]]:
     try:
         day = date_type.fromisoformat(day_text)
         tenant = client.table("tenants").select("timezone,max_concurrent_appointments,appointment_buffer_minutes").eq("id", str(context.tenant_id)).limit(1).execute().data[0]
@@ -110,7 +140,8 @@ def available_slots(client: Client, context: TenantContext, day_text: str, servi
     except (TypeError, ValueError):
         buffer_minutes = 10
     # Stable order (oldest first) so the first free attendant is the one who receives the next client.
-    professionals = attendant_professionals(client, context.tenant_id, professional_id)
+    # The roster (team members) is read with the service client when given; staff JWTs may not see every membership.
+    professionals = attendant_professionals(roster_client or client, context.tenant_id, professional_id)
     if context.role == "PROFESSIONAL":
         linked = _rows(client.table("professionals").select("id").eq("tenant_id", str(context.tenant_id)).eq("user_id", str(user_id)).eq("is_active", True))
         own_ids = {row["id"] for row in linked}

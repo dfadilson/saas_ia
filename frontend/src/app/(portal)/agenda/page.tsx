@@ -26,6 +26,7 @@ export default function AgendaPage() {
   const [statusBusy, setStatusBusy] = useState("");
   const [professionals, setProfessionals] = useState<Professional[]>([]);
   const [agendaView, setAgendaView] = useState("ALL");
+  const [confirmDelete, setConfirmDelete] = useState("");
 
   const load = useCallback(async () => {
     if (!tenant || !date) return;
@@ -78,6 +79,23 @@ export default function AgendaPage() {
   const professionalById = useMemo(() => new Map(professionals.map((professional) => [professional.id, professional.display_name])), [professionals]);
   const canPickAgenda = tenant ? ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST"].includes(tenant.role) && professionals.length > 0 : false;
   const visibleAppointments = appointments.filter((appointment) => !canPickAgenda || agendaView === "ALL" || appointment.professional_id === agendaView);
+
+  const canDelete = tenant ? ["TENANT_ADMIN", "MANAGER"].includes(tenant.role) : false;
+
+  async function removeAppointment(appointmentId: string) {
+    if (!tenant || !canDelete) return;
+    setStatusBusy(appointmentId);
+    setError("");
+    try {
+      await api.deleteAppointment(tenant.tenant_id, appointmentId);
+      setConfirmDelete("");
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Não foi possível excluir o agendamento.");
+    } finally {
+      setStatusBusy("");
+    }
+  }
 
   async function updateStatus(appointmentId: string, status: string) {
     if (!tenant) return;
@@ -159,6 +177,7 @@ export default function AgendaPage() {
                   <th className="pb-3 font-semibold">Serviço</th>
                   <th className="pb-3 font-semibold">Status</th>
                   {tenant?.role === "PROFESSIONAL" && <th className="pb-3 font-semibold">Atualizar</th>}
+                  {canDelete && <th className="pb-3 text-right font-semibold">Excluir</th>}
                 </tr>
               </thead>
               <tbody>
@@ -220,6 +239,27 @@ export default function AgendaPage() {
                               </option>
                             ))}
                           </select>
+                        </td>
+                      )}
+                      {canDelete && (
+                        <td className="py-4 text-right">
+                          {confirmDelete === appointment.id ? (
+                            <span className="inline-flex items-center gap-2 text-xs">
+                              <span className="text-slate-600">Excluir?</span>
+                              <button type="button" disabled={statusBusy === appointment.id} onClick={() => void removeAppointment(appointment.id)} className="rounded-lg bg-rose-600 px-2.5 py-1.5 font-semibold text-white disabled:opacity-50">Sim</button>
+                              <button type="button" onClick={() => setConfirmDelete("")} className="rounded-lg border border-slate-200 px-2.5 py-1.5 font-semibold text-slate-600">Não</button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-label={`Excluir agendamento de ${formatTime(appointment.starts_at, tenant?.timezone)}`}
+                              title="Excluir agendamento"
+                              onClick={() => setConfirmDelete(appointment.id)}
+                              className="inline-grid size-9 place-items-center rounded-lg text-rose-600 transition hover:bg-rose-50"
+                            >
+                              <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18" /><path d="M8 6V4h8v2" /><path d="M19 6l-1 14H6L5 6" /><path d="M10 11v6M14 11v6" /></svg>
+                            </button>
+                          )}
                         </td>
                       )}
                     </tr>

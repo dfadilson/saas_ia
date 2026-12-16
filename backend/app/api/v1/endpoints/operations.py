@@ -120,4 +120,4 @@ def get_availability(
     quote = quote_service(client, tenant_id=context.tenant_id, service_id=service_id, pet_id=pet_id)
     if not quote.available:
         raise HTTPException(status_code=409, detail=quote.reason or "Service unavailable")
-    return available_slots(client, context, date, service_id, professional_id, user.sub, quote.duration_minutes)
+    return available_slots(client, context, date, service_id, professional_id, user.sub, quote.duration_minutes, roster_client=get_service_supabase_client())

@@ -67,7 +67,8 @@ async def create_appointment(
         from zoneinfo import ZoneInfo
         tenant = execute_query(client.table("tenants").select("timezone").eq("id", str(context.tenant_id)).limit(1), operation="get_tenant_timezone")[0]
         local_day = payload.starts_at.astimezone(ZoneInfo(tenant["timezone"])).date().isoformat()
-        candidates = available_slots(client, context, local_day, payload.service_id, payload.professional_id, user.sub, quote.duration_minutes)
+        from app.core.supabase import get_service_supabase_client
+        candidates = available_slots(client, context, local_day, payload.service_id, payload.professional_id, user.sub, quote.duration_minutes, roster_client=get_service_supabase_client())
         start_utc = payload.starts_at.astimezone(timezone.utc)
         end_utc = effective_ends_at.astimezone(timezone.utc)
         exact = [
@@ -141,6 +142,22 @@ def list_appointments(
             return []
         query = _scope_professional_query(query, context.role, ids)
     return execute_query(query.order("starts_at"), operation="list_appointments")
+
+
+@router.delete("/{appointment_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_appointment(
+    tenant_id: UUID,
+    appointment_id: UUID,
+    context: TenantContext = Depends(require_roles({"TENANT_ADMIN", "MANAGER"})),
+    _mfa: TenantContext = Depends(require_tenant_admin_mfa()),
+    user: AuthenticatedUser = Depends(get_current_user),
+    client: Client = Depends(get_authenticated_supabase),
+) -> None:
+    """Remove an appointment of this tenant; its leva e traz stops are removed with it. RLS stays a second barrier."""
+    rows = execute_query(client.table("appointments").delete().eq("tenant_id", str(context.tenant_id)).eq("id", str(appointment_id)), operation="delete_appointment")
+    if not rows:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    await record_audit_log(tenant_id=context.tenant_id, actor_user_id=user.sub, action="appointment.delete", resource_type="appointment", resource_id=appointment_id, metadata={"requires_pickup": bool(rows[0].get("requires_pickup"))})
 
 
 @router.patch("/{appointment_id}/status")

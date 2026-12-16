@@ -145,6 +145,7 @@ export const api = {
   knowledge: (tenantId: string) => request<KnowledgeEntry[]>(tenantPath(tenantId, "knowledge-base")),
   createKnowledge: (tenantId: string, payload: Record<string, unknown>) => request<KnowledgeEntry>(tenantPath(tenantId, "knowledge-base"), { method: "POST", body: JSON.stringify(payload) }),
   approveKnowledge: (tenantId: string, entryId: string) => request<KnowledgeEntry>(`${tenantPath(tenantId, `knowledge-base/${encodeURIComponent(entryId)}/approve`)}`, { method: "POST", body: JSON.stringify({ status: "APPROVED" }) }),
+  deleteAppointment: (tenantId: string, appointmentId: string) => request<void>(tenantPath(tenantId, `appointments/${encodeURIComponent(appointmentId)}`), { method: "DELETE" }),
   professionals: (tenantId: string) => request<Professional[]>(tenantPath(tenantId, "professionals")),
   tenantSettings: (tenantId: string) => request<TenantSettings>(tenantPath(tenantId, "settings")),
   updateTenantSettings: (tenantId: string, payload: Partial<TenantSettings>) => request<TenantSettings>(tenantPath(tenantId, "settings"), { method: "PATCH", body: JSON.stringify(payload) }),

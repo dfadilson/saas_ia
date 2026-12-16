@@ -24,8 +24,9 @@ class _Query:
 class _Client:
     def __init__(self, *, professionals, appointments, buffer=10, inactive_members=()):
         # Entries marked placeholder have no linked member; every other professional is an active attendant.
-        professionals = [dict(pro, user_id=None if pro.get("placeholder") else f"user-{pro['id']}") for pro in professionals]
+        professionals = [dict(pro, user_id=None if pro.get("placeholder") else f"user-{pro['id']}", is_active=True) for pro in professionals]
         members = [{"user_id": pro["user_id"]} for pro in professionals if pro["user_id"] and pro["id"] not in inactive_members]
+        self.inserted: list[dict] = []
         self._tables = {
             "tenant_memberships": members,
             "tenants": [{"timezone": "America/Sao_Paulo", "max_concurrent_appointments": 1, "appointment_buffer_minutes": buffer}],
@@ -36,7 +37,10 @@ class _Client:
         }
 
     def table(self, name):
-        return _Query(self._tables[name])
+        query = _Query(self._tables[name])
+        if name == "professionals":
+            query.insert = lambda payload: (self.inserted.append(payload), query)[1]
+        return query
 
 
 def _context():
@@ -138,6 +142,14 @@ def test_only_attendant_members_own_an_agenda():
     removed = _Client(professionals=[{"id": PRO_B, "user_id": None}], appointments=[], inactive_members=(PRO_B,))
     slots = scheduling.available_slots(removed, _context(), day.isoformat(), SERVICE, None, UUID(int=0), 60)
     assert {s["professional_id"] for s in slots} == {None}
+
+
+def test_member_promoted_to_attendant_gets_an_agenda_row(monkeypatch):
+    monkeypatch.setattr(scheduling, "_member_display_name", lambda user_id: "admin.fodido")
+    client = _Client(professionals=[], appointments=[])
+    client._tables["tenant_memberships"] = [{"user_id": "user-new"}]
+    scheduling.attendant_professionals(client, TENANT)
+    assert client.inserted == [{"tenant_id": str(TENANT), "user_id": "user-new", "display_name": "admin.fodido", "is_active": True}]
 
 
 def test_attendant_list_excludes_placeholders():
