@@ -232,6 +232,7 @@ class AppointmentRead(BaseModel):
     ends_at: datetime
     status: str
     requires_pickup: bool
+    notes: str | None = None
 
 
 class TenantMembershipRead(BaseModel):
@@ -358,6 +359,21 @@ class AppointmentOperationalCreate(AppointmentCreate):
 
 class AppointmentStatusUpdate(StrictModel):
     status: str
+
+
+class AppointmentUpdate(StrictModel):
+    """Reschedule (new start, same duration) and/or edit the observations of an appointment."""
+    starts_at: datetime | None = None
+    professional_id: UUID | None = None
+    notes: str | None = Field(default=None, max_length=4000)
+
+    @model_validator(mode="after")
+    def validate_update(self) -> "AppointmentUpdate":
+        if not self.model_fields_set:
+            raise ValueError("No change supplied")
+        if self.starts_at is not None and self.starts_at.tzinfo is None:
+            raise ValueError("starts_at must include a timezone")
+        return self
 
 
 class PickupUpdate(StrictModel):

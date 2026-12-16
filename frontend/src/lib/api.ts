@@ -32,7 +32,7 @@ export type Pet = { id: string; tenant_id: string; customer_id: string; name: st
 export type ServiceVariant = { id: string; tenant_id: string; service_id: string; pet_size: string; price: string | number; duration_minutes: number; is_active: boolean };
 export type TenantBreed = { id: string; tenant_id: string; name: string; species: string; default_size: string; coat_type: string; notes: string | null; is_active: boolean };
 export type BreedServiceRule = { id: string; tenant_id: string; breed_id: string; service_id: string; custom_duration_minutes: number | null; custom_price: string | number | null; notes_for_ai: string | null; is_applicable?: boolean };
-export type Appointment = { id: string; tenant_id: string; customer_id: string; pet_id: string | null; service_id: string; professional_id: string | null; starts_at: string; ends_at: string; status: string; requires_pickup: boolean };
+export type Appointment = { id: string; tenant_id: string; customer_id: string; pet_id: string | null; service_id: string; professional_id: string | null; starts_at: string; ends_at: string; status: string; requires_pickup: boolean; notes?: string | null };
 export type Conversation = { id: string; tenant_id: string; customer_id: string | null; pet_id: string | null; customer_name: string | null; pet_name: string | null; remote_phone_e164: string; mode: "AI_ACTIVE" | "HUMAN_HANDOFF" | "CLOSED"; assigned_user_id: string | null; created_at: string; updated_at: string };
 export type ChatMessage = { id: string; direction: "INBOUND" | "OUTBOUND"; sender_type: string; content: string; created_at: string };
 export type KnowledgeEntry = { id: string; tenant_id: string; category: string; question_or_topic: string; answer_or_rule: string; status: "DRAFT" | "APPROVED" | "ARCHIVED"; approved_by: string | null; approved_at: string | null; created_at: string };
@@ -112,6 +112,7 @@ export const api = {
   deleteMember: (tenantId: string, userId: string) => request<void>(`${tenantPath(tenantId, "members")}/${encodeURIComponent(userId)}`, { method: "DELETE" }),
   appointments: (tenantId: string, date: string) => request<Appointment[]>(`${tenantPath(tenantId, "appointments")}?date=${encodeURIComponent(date)}`),
   updateAppointmentStatus: (tenantId: string, appointmentId: string, status: string) => request<Record<string, string>>(`${tenantPath(tenantId, `appointments/${encodeURIComponent(appointmentId)}/status`)}`, { method: "PATCH", body: JSON.stringify({ status }) }),
+  updateAppointment: (tenantId: string, appointmentId: string, payload: { starts_at?: string; professional_id?: string; notes?: string }) => request<Appointment>(tenantPath(tenantId, `appointments/${encodeURIComponent(appointmentId)}`), { method: "PATCH", body: JSON.stringify(payload) }),
   createAppointment: (tenantId: string, payload: Record<string, unknown>) => request<Appointment>(tenantPath(tenantId, "appointments"), { method: "POST", body: JSON.stringify(payload) }),
   services: (tenantId: string) => request<Service[]>(tenantPath(tenantId, "services")),
   createService: (tenantId: string, payload: Record<string, unknown>) => request<Service>(tenantPath(tenantId, "services"), { method: "POST", body: JSON.stringify(payload) }),
@@ -133,7 +134,7 @@ export const api = {
   createCustomer: (tenantId: string, payload: Record<string, unknown>) => request<Customer>(tenantPath(tenantId, "customers"), { method: "POST", body: JSON.stringify(payload) }),
   pets: (tenantId: string) => request<Pet[]>(tenantPath(tenantId, "pets")),
   createPet: (tenantId: string, payload: Record<string, unknown>) => request<Pet>(tenantPath(tenantId, "pets"), { method: "POST", body: JSON.stringify(payload) }),
-  availability: (tenantId: string, date: string, serviceId: string, petId?: string) => request<Availability[]>(`${tenantPath(tenantId, "availability")}?date=${encodeURIComponent(date)}&service_id=${encodeURIComponent(serviceId)}${petId ? `&pet_id=${encodeURIComponent(petId)}` : ""}`),
+  availability: (tenantId: string, date: string, serviceId: string, petId?: string, excludeAppointmentId?: string) => request<Availability[]>(`${tenantPath(tenantId, "availability")}?date=${encodeURIComponent(date)}&service_id=${encodeURIComponent(serviceId)}${petId ? `&pet_id=${encodeURIComponent(petId)}` : ""}${excludeAppointmentId ? `&exclude_appointment_id=${encodeURIComponent(excludeAppointmentId)}` : ""}`),
   conversations: (tenantId: string, mode?: string) => request<Conversation[]>(`${tenantPath(tenantId, "conversations")}${mode ? `?mode=${encodeURIComponent(mode)}` : ""}`),
   messages: (tenantId: string, conversationId: string) => request<ChatMessage[]>(`${tenantPath(tenantId, `conversations/${encodeURIComponent(conversationId)}/messages`)}`),
   handoff: (tenantId: string, conversationId: string) => request<void>(`${tenantPath(tenantId, `conversations/${encodeURIComponent(conversationId)}/handoff`)}`, { method: "POST" }),

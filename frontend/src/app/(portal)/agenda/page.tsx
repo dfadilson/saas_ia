@@ -27,6 +27,7 @@ export default function AgendaPage() {
   const [professionals, setProfessionals] = useState<Professional[]>([]);
   const [agendaView, setAgendaView] = useState("ALL");
   const [confirmDelete, setConfirmDelete] = useState("");
+  const [editing, setEditing] = useState<Appointment | null>(null);
 
   const load = useCallback(async () => {
     if (!tenant || !date) return;
@@ -176,18 +177,17 @@ export default function AgendaPage() {
                   {showPets && <th className="pb-3 font-semibold">Pet</th>}
                   <th className="pb-3 font-semibold">Serviço</th>
                   <th className="pb-3 font-semibold">Status</th>
-                  {tenant?.role === "PROFESSIONAL" && <th className="pb-3 font-semibold">Atualizar</th>}
+                  <th className="pb-3 font-semibold">Ações</th>
                   {canDelete && <th className="pb-3 text-right font-semibold">Excluir</th>}
                 </tr>
               </thead>
               <tbody>
                 {visibleAppointments.map((appointment) => {
-                  const transitions =
-                    appointment.status === "CONFIRMED"
-                      ? ["IN_PROGRESS", "NO_SHOW"]
-                      : appointment.status === "IN_PROGRESS"
-                        ? ["COMPLETED", "NO_SHOW"]
-                        : [];
+                  const petShop = tenant?.vertical_type === "PETSHOP";
+                  const closed = ["COMPLETED", "CANCELED", "NO_SHOW"].includes(appointment.status);
+                  const startAction = appointment.status === "CONFIRMED" ? { value: "IN_PROGRESS", label: petShop ? "Iniciar banho" : "Iniciar atendimento" } : null;
+                  const finishAction = appointment.status === "IN_PROGRESS" ? { value: "COMPLETED", label: petShop ? "Tratamento concluído" : "Atendimento concluído" } : null;
+                  const canEdit = tenant ? ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST"].includes(tenant.role) && !closed : false;
                   return (
                     <tr key={appointment.id} className="border-b border-slate-50 last:border-0">
                       <td className="py-4 text-sm font-semibold text-slate-800">
@@ -209,38 +209,18 @@ export default function AgendaPage() {
                       )}
                       <td className="py-4 text-sm text-slate-600">
                         {serviceById.get(appointment.service_id) ?? "Serviço"}
+                        {appointment.notes && <p className="mt-1 max-w-xs whitespace-pre-line rounded-lg bg-amber-50 px-2 py-1 text-[11px] text-amber-900">📝 {appointment.notes}</p>}
                       </td>
                       <td className="py-4">
                         <StatusPill value={appointment.status} />
                       </td>
-                      {tenant?.role === "PROFESSIONAL" && (
-                        <td className="py-4">
-                          <select
-                            aria-label={`Atualizar atendimento de ${formatTime(appointment.starts_at, tenant?.timezone)}`}
-                            disabled={statusBusy === appointment.id || transitions.length === 0}
-                            className="rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs"
-                            value={appointment.status}
-                            onChange={(event) => void updateStatus(appointment.id, event.target.value)}
-                          >
-                            <option value={appointment.status}>
-                              {appointment.status === "CONFIRMED"
-                                ? "Confirmado"
-                                : appointment.status === "IN_PROGRESS"
-                                  ? "Em andamento"
-                                  : appointment.status}
-                            </option>
-                            {transitions.map((value) => (
-                              <option key={value} value={value}>
-                                {value === "IN_PROGRESS"
-                                  ? "Iniciar atendimento"
-                                  : value === "COMPLETED"
-                                    ? "Concluir"
-                                    : "Não compareceu"}
-                              </option>
-                            ))}
-                          </select>
-                        </td>
-                      )}
+                      <td className="py-4">
+                        <div className="flex flex-wrap gap-2">
+                          {startAction && <button type="button" disabled={statusBusy === appointment.id} onClick={() => void updateStatus(appointment.id, startAction.value)} className="rounded-lg bg-blue-800 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50">{startAction.label}</button>}
+                          {finishAction && <button type="button" disabled={statusBusy === appointment.id} onClick={() => void updateStatus(appointment.id, finishAction.value)} className="rounded-lg bg-blue-800 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50">{finishAction.label}</button>}
+                          {canEdit && <button type="button" onClick={() => setEditing(appointment)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">Editar</button>}
+                        </div>
+                      </td>
                       {canDelete && (
                         <td className="py-4 text-right">
                           {confirmDelete === appointment.id ? (
@@ -270,6 +250,20 @@ export default function AgendaPage() {
           </div>
         )}
       </Panel>
+      {editing && tenant && (
+        <EditAppointmentDialog
+          tenantId={tenant.tenant_id}
+          timeZone={tenant.timezone}
+          appointment={editing}
+          petName={editing.pet_id ? petById.get(editing.pet_id) : undefined}
+          professionalNames={professionalById}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            void load();
+          }}
+        />
+      )}
       {open && tenant && ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST"].includes(tenant.role) && (
         <AppointmentDialog
           tenantId={tenant.tenant_id}
@@ -289,6 +283,84 @@ export default function AgendaPage() {
         />
       )}
     </>
+  );
+}
+
+function EditAppointmentDialog({ tenantId, timeZone, appointment, petName, professionalNames, onClose, onSaved }: { tenantId: string; timeZone: string; appointment: Appointment; petName?: string; professionalNames?: Map<string, string>; onClose: () => void; onSaved: () => void }) {
+  const [day, setDay] = useState(() => localDateInputValue(appointment.starts_at, timeZone));
+  const [slots, setSlots] = useState<Availability[]>([]);
+  const [slotsKey, setSlotsKey] = useState("");
+  const [slotIndex, setSlotIndex] = useState("");
+  const [notes, setNotes] = useState(appointment.notes ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const visibleSlots = slotsKey === day ? slots : [];
+  const loadingSlots = slotsKey !== day;
+
+  useEffect(() => {
+    let active = true;
+    api.availability(tenantId, day, appointment.service_id, appointment.pet_id ?? undefined, appointment.id)
+      .then((data) => { if (active) { setSlots(data); setSlotsKey(day); setError(""); } })
+      .catch((cause: unknown) => { if (active) { setSlots([]); setSlotsKey(day); setError(cause instanceof Error ? cause.message : "Falha ao consultar horários."); } });
+    return () => { active = false; };
+  }, [tenantId, day, appointment.service_id, appointment.pet_id, appointment.id]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError("");
+    const selected = slotIndex === "" ? null : visibleSlots[Number(slotIndex)];
+    const notesChanged = notes.trim() !== (appointment.notes ?? "").trim();
+    if (!selected && !notesChanged) { setError("Escolha um novo horário ou altere as observações."); return; }
+    const payload: { starts_at?: string; professional_id?: string; notes?: string } = {};
+    if (selected) {
+      payload.starts_at = selected.starts_at;
+      if (selected.professional_id) payload.professional_id = selected.professional_id;
+    }
+    if (notesChanged) payload.notes = notes;
+    setBusy(true);
+    try {
+      await api.updateAppointment(tenantId, appointment.id, payload);
+      onSaved();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Não foi possível salvar as alterações.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const inputClass = "mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-sm outline-none focus:border-blue-700 focus:ring-4 focus:ring-blue-700/10";
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <section role="dialog" aria-modal="true" aria-labelledby="edit-appointment-title" className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl sm:p-8">
+        <div className="mb-5 flex items-start justify-between">
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-[.17em] text-blue-700">Agenda</p>
+            <h2 id="edit-appointment-title" className="mt-1 text-xl font-semibold">Editar agendamento</h2>
+            <p className="mt-1 text-xs text-slate-500">Atual: {formatDateLong(appointment.starts_at, timeZone)} às {formatTime(appointment.starts_at, timeZone)}{petName ? ` · ${petName}` : ""}</p>
+          </div>
+          <button aria-label="Fechar" onClick={onClose} className="grid size-9 place-items-center rounded-full bg-slate-100 text-lg">×</button>
+        </div>
+        <form onSubmit={submit} className="grid gap-4">
+          <label className="text-xs font-semibold text-slate-700">Nova data
+            <input type="date" min={localDateInputValue(new Date(), timeZone)} className={inputClass} value={day} onChange={(event) => { setDay(event.target.value); setSlotIndex(""); }} />
+          </label>
+          <label className="text-xs font-semibold text-slate-700">Novo horário (opcional)
+            <select className={inputClass} value={slotIndex} onChange={(event) => setSlotIndex(event.target.value)}>
+              <option value="">{loadingSlots ? "Consultando disponibilidade..." : visibleSlots.length ? "Manter o horário atual" : "Nenhum horário disponível nesta data"}</option>
+              {visibleSlots.map((slot, index) => <option key={`${slot.starts_at}-${slot.professional_id ?? "capacity"}-${index}`} value={String(index)}>{formatTime(slot.starts_at, timeZone)}{slot.professional_id ? ` · ${professionalNames?.get(slot.professional_id) ?? "atendente"}` : ""}</option>)}
+            </select>
+          </label>
+          <label className="text-xs font-semibold text-slate-700">Observações para a equipe
+            <textarea rows={3} maxLength={4000} className={inputClass} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Ex.: pet bravo, precisa de focinheira" />
+          </label>
+          {error && <InlineError message={error} />}
+          <div className="mt-1 flex justify-end gap-3 border-t border-slate-100 pt-5">
+            <button type="button" onClick={onClose} className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-600">Cancelar</button>
+            <button disabled={busy} className="rounded-xl bg-blue-800 px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50">{busy ? "Salvando..." : "Salvar alterações"}</button>
+          </div>
+        </form>
+      </section>
+    </div>
   );
 }
 

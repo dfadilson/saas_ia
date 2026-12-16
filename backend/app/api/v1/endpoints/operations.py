@@ -105,6 +105,7 @@ def get_availability(
     service_id: UUID = Query(),
     professional_id: UUID | None = Query(default=None),
     pet_id: UUID | None = Query(default=None),
+    exclude_appointment_id: UUID | None = Query(default=None),
     context: TenantContext = Depends(require_roles({"TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "PROFESSIONAL"})),
     user: AuthenticatedUser = Depends(get_current_user),
     client: Client = Depends(get_authenticated_supabase),
@@ -120,4 +121,4 @@ def get_availability(
     quote = quote_service(client, tenant_id=context.tenant_id, service_id=service_id, pet_id=pet_id)
     if not quote.available:
         raise HTTPException(status_code=409, detail=quote.reason or "Service unavailable")
-    return available_slots(client, context, date, service_id, professional_id, user.sub, quote.duration_minutes, roster_client=get_service_supabase_client())
+    return available_slots(client, context, date, service_id, professional_id, user.sub, quote.duration_minutes, roster_client=get_service_supabase_client(), exclude_appointment_id=exclude_appointment_id)

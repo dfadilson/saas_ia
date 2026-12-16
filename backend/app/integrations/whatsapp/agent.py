@@ -19,6 +19,22 @@ _BUILDING = re.compile(r"\b(apart\w*|apto|ap|condominio|edificio|ed|residencial|
 _UNIT_NUMBER = re.compile(r"\b(apart\w*|apto|ap|bloco|bl|torre|casa|sala|conjunto|conj)\.?\s*[:\-]?\s*[a-z]?\d+")
 
 
+def clean_note(value: Any) -> str | None:
+    """Observation for the team: plain text, one short paragraph."""
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.split())[:500]
+    return text or None
+
+
+def merge_notes(existing: Any, note: str) -> str:
+    """Append a note without repeating it and without exceeding the column limit."""
+    current = str(existing or "").strip()
+    if note.casefold() in current.casefold():
+        return current
+    return (f"{current}\n{note}" if current else note)[:4000]
+
+
 def _local_text(moment: datetime, zone: ZoneInfo) -> str:
     local = moment.astimezone(zone)
     return f"{_WEEKDAYS[local.weekday()]}, {local:%d/%m} às {local:%H:%M}"
@@ -83,7 +99,8 @@ _TOOLS = [
     {"name": "quote_service", "description": "Consulta o preço e a duração reais do serviço para o pet e porte informados", "parameters": {"type": "OBJECT", "properties": {"service_name": {"type": "STRING"}, "pet_name": {"type": "STRING"}}, "required": ["service_name"]}},
     {"name": "check_availability", "description": "Consulta horários disponíveis para serviço, pet e data", "parameters": {"type": "OBJECT", "properties": {"service_name": {"type": "STRING"}, "pet_name": {"type": "STRING"}, "date": {"type": "STRING", "description": "Data ISO YYYY-MM-DD"}, "requires_pickup": {"type": "BOOLEAN", "description": "true se o cliente quer leva e traz: só retorna horários com motorista livre"}}, "required": ["service_name", "date"]}},
     {"name": "upsert_customer_and_pet", "description": "Atualiza o nome do tutor e vincula o pet ao tutor desta conversa (cadastra se ainda não existir)", "parameters": {"type": "OBJECT", "properties": {"full_name": {"type": "STRING", "description": "Nome do tutor, se o cliente informou"}, "pet_name": {"type": "STRING"}, "species": {"type": "STRING", "description": "DOG (cachorro) ou CAT (gato)"}, "breed": {"type": "STRING"}}, "required": []}},
-    {"name": "create_appointment", "description": "Valida e apresenta proposta; a efetivação exige confirmação explícita em nova mensagem", "parameters": {"type": "OBJECT", "properties": {"service_name": {"type": "STRING"}, "pet_name": {"type": "STRING"}, "starts_at": {"type": "STRING", "description": "Horário ISO 8601 com fuso"}, "requires_pickup": {"type": "BOOLEAN"}, "pickup_address": {"type": "STRING"}}, "required": ["service_name", "starts_at"]}},
+    {"name": "create_appointment", "description": "Valida e apresenta proposta; a efetivação exige confirmação explícita em nova mensagem", "parameters": {"type": "OBJECT", "properties": {"service_name": {"type": "STRING"}, "pet_name": {"type": "STRING"}, "starts_at": {"type": "STRING", "description": "Horário ISO 8601 com fuso"}, "requires_pickup": {"type": "BOOLEAN"}, "pickup_address": {"type": "STRING"}, "notes": {"type": "STRING", "description": "Observações que o cliente mencionou para a equipe (ex.: pet bravo, precisa de focinheira, chora muito, alérgico, medo de secador). Resuma em uma frase curta; omita se nada foi dito"}}, "required": ["service_name", "starts_at"]}},
+    {"name": "add_appointment_note", "description": "Anota uma observação da equipe em um agendamento JÁ EXISTENTE do cliente (comportamento do pet, cuidados, pedidos). Use sempre que o cliente mencionar algo assim depois de agendar", "parameters": {"type": "OBJECT", "properties": {"note": {"type": "STRING"}, "pet_name": {"type": "STRING"}, "date": {"type": "STRING", "description": "Data ISO YYYY-MM-DD do agendamento, se houver mais de um"}}, "required": ["note"]}},
     {"name": "add_pickup_to_appointment", "description": "Inclui leva e traz em um agendamento JÁ EXISTENTE do cliente (nunca crie outro agendamento para isso). A efetivação exige confirmação em nova mensagem", "parameters": {"type": "OBJECT", "properties": {"pet_name": {"type": "STRING"}, "date": {"type": "STRING", "description": "Data ISO YYYY-MM-DD do agendamento, se houver mais de um"}, "pickup_address": {"type": "STRING"}}, "required": ["pickup_address"]}},
     {"name": "request_human_handoff", "description": "Solicita atendimento humano quando solicitado ou necessário", "parameters": {"type": "OBJECT", "properties": {"reason": {"type": "STRING"}}, "required": ["reason"]}},
 ]
@@ -151,6 +168,7 @@ class WhatsAppAgent:
             "Use exclusivamente informações retornadas pelas ferramentas e dados aprovados do tenant. Nunca invente preços, horários, disponibilidade ou políticas.",
             "Só informe preço ou duração depois de consultar quote_service para o pet em questão. Se o resultado disser que o serviço não se aplica à raça ou está indisponível, diga isso com clareza e sugira outro serviço; nunca estime um valor. Formate para WhatsApp: use apenas um asterisco para negrito (*texto*) e nunca dois (**texto**).",
             "Leva e traz (quando disponível): a busca ocorre 20 minutos antes e a entrega 20 minutos depois do serviço, e o cliente pode preferir trazer e buscar o pet. Ofereça horários com leva e traz somente os retornados por check_availability com requires_pickup=true. Se o cliente já tem um agendamento e quer incluir leva e traz, use add_pickup_to_appointment; nunca crie um segundo agendamento do mesmo serviço para isso. Ao pedir o endereço, se for apartamento ou condomínio, pergunte o bloco, o número do apartamento e se há complemento (ponto de referência, portaria).",
+            "Sempre que o cliente mencionar algo que a equipe precisa saber (pet bravo, precisa de focinheira, chora muito, tem medo, alergia, pedido especial), registre em 'notes' ao chamar create_appointment ou, se o agendamento já existe, com add_appointment_note. Escreva em uma frase curta e neutra, sem inventar nada que o cliente não disse.",
             "Nunca pergunte ao cliente qual profissional ou atendente ele prefere: o sistema consulta a agenda de todos e escolhe quem está livre. Só diga que não há horário quando check_availability não retornar nenhum horário livre. Existe um intervalo entre clientes configurado pelo estabelecimento; ele já está descontado dos horários retornados.",
             "Informe datas e horários sempre no formato local (dia da semana, DD/MM e HH:MM) usando os campos 'quando' e 'hora' retornados pelas ferramentas, e repita data e horário ao pedir a confirmação.",
             ("Você atende um pet shop: fale apenas de pets, banho, tosa e serviços do catálogo; nunca mencione barbearia, cabelo ou barba." if pet_business else "Você atende uma barbearia: fale apenas dos serviços do catálogo; nunca mencione pets, animais, banho e tosa ou raças."),
@@ -204,6 +222,8 @@ class WhatsAppAgent:
                 elif name == "create_appointment":
                     result = await asyncio.to_thread(self._propose_appointment, tenant_id, conversation, args)
                     appointment_proposed = bool(result.get("available"))
+                elif name == "add_appointment_note":
+                    result = await asyncio.to_thread(self._add_appointment_note, tenant_id, conversation, args)
                 elif name == "add_pickup_to_appointment":
                     result = await asyncio.to_thread(self._propose_pickup_addition, tenant_id, conversation, args)
                     appointment_proposed = appointment_proposed or bool(result.get("available"))
@@ -457,6 +477,36 @@ class WhatsAppAgent:
         execute_query(db.table("conversations").update({"pending_appointment": pending, "pending_appointment_expires_at": expires.isoformat()}).eq("tenant_id", str(tenant_id)).eq("id", conversation["id"]), operation="save_whatsapp_pickup_proposal")
         return {"available": True, "appointment_starts_at": target["starts_at"], "busca_as": (start - timedelta(minutes=20)).isoformat(), "entrega_as": (end + timedelta(minutes=20)).isoformat(), "pickup_address": address.strip(), "expires_in_minutes": 15}
 
+    def _add_appointment_note(self, tenant_id: UUID, conversation: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
+        """Append a team note to the customer's next appointment (tenant- and customer-scoped)."""
+        db = self._db()
+        customer_id = conversation.get("customer_id")
+        note = clean_note(args.get("note"))
+        if not customer_id or not note:
+            return {"saved": False, "reason": "Cliente não identificado ou observação vazia"}
+        tenants = execute_query(db.table("tenants").select("timezone").eq("id", str(tenant_id)).limit(1), operation="whatsapp_note_tenant")
+        query = db.table("appointments").select("id,pet_id,starts_at,notes").eq("tenant_id", str(tenant_id)).eq("customer_id", str(customer_id)).in_("status", list(_ACTIVE_APPOINTMENT_STATUSES)).gt("starts_at", datetime.now(timezone.utc).isoformat()).order("starts_at")
+        rows = execute_query(query, operation="whatsapp_note_candidates")
+        pet_name = str(args.get("pet_name") or "").strip()
+        if pet_name:
+            pets = execute_query(db.table("pets").select("id,name,size,breed,created_at").eq("tenant_id", str(tenant_id)).eq("customer_id", str(customer_id)), operation="whatsapp_note_pets")
+            matched = pick_pet(pets, pet_name)
+            if matched is not None:
+                rows = [row for row in rows if row.get("pet_id") == matched["id"]]
+        day = str(args.get("date") or "").strip()
+        if day and tenants:
+            zone = _tenant_zoneinfo(tenants[0].get("timezone"))
+            rows = [row for row in rows if datetime.fromisoformat(row["starts_at"].replace("Z", "+00:00")).astimezone(zone).date().isoformat() == day]
+        if not rows:
+            return {"saved": False, "reason": "Não há agendamento futuro para anotar. Se o cliente ainda vai agendar, envie a observação em create_appointment"}
+        if len(rows) > 1:
+            return {"saved": False, "reason": "Há mais de um agendamento. Pergunte qual (data e pet) e chame de novo com a data"}
+        target = rows[0]
+        merged = merge_notes(target.get("notes"), note)
+        execute_query(db.table("appointments").update({"notes": merged}).eq("tenant_id", str(tenant_id)).eq("id", target["id"]), operation="whatsapp_note_save")
+        execute_query(db.table("audit_logs").insert({"tenant_id": str(tenant_id), "actor_type": "SYSTEM", "action": "appointment.note", "resource_type": "appointment", "resource_id": target["id"], "metadata": {"source": "WHATSAPP_AI"}}), operation="audit_whatsapp_note")
+        return {"saved": True, "note": note}
+
     def _propose_appointment(self, tenant_id: UUID, conversation: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
         from app.security.auth import TenantContext
         from app.services.scheduling import available_slots
@@ -526,10 +576,11 @@ class WhatsAppAgent:
             "ends_at": selected["ends_at"],
             "requires_pickup": pickup,
             "pickup_address": address.strip() if pickup else None,
+            "notes": clean_note(args.get("notes")),
         }
         expires = datetime.now(timezone.utc) + timedelta(minutes=15)
         execute_query(db.table("conversations").update({"pet_id": pet_id, "pending_appointment": pending, "pending_appointment_expires_at": expires.isoformat()}).eq("tenant_id", str(tenant_id)).eq("id", conversation["id"]), operation="save_whatsapp_booking_proposal")
-        return {"available": True, "service": service["name"], "price": str(quote.price), "duration_minutes": quote.duration_minutes, "notes_for_ai": quote.notes_for_ai, "starts_at": selected["starts_at"], "quando": _local_text(start_utc, _tenant_zoneinfo(tenant.get("timezone"))), "expires_in_minutes": 15, "requires_pickup": pickup}
+        return {"available": True, "service": service["name"], "price": str(quote.price), "duration_minutes": quote.duration_minutes, "notes_for_ai": quote.notes_for_ai, "starts_at": selected["starts_at"], "quando": _local_text(start_utc, _tenant_zoneinfo(tenant.get("timezone"))), "expires_in_minutes": 15, "requires_pickup": pickup, "observacoes": pending["notes"]}
 
 
 def _confirmation_text(db: Any, tenant_id: UUID, pending: dict[str, Any]) -> str:
@@ -549,6 +600,8 @@ def _confirmation_text(db: Any, tenant_id: UUID, pending: dict[str, Any]) -> str
         text = f"Agendamento confirmado: {' '.join(parts)}, {when}."
         if pending.get("requires_pickup"):
             text += " Leva e traz incluído: a busca será 20 minutos antes do horário."
+        if pending.get("notes"):
+            text += f" Anotei para a equipe: {pending['notes']}"
         return text
     except Exception as exc:
         logger.warning("whatsapp_confirmation_text_failed error_type=%s", type(exc).__name__)
@@ -597,7 +650,7 @@ async def process_customer_message(*, tenant_id: UUID, conversation: dict[str, A
                     "p_starts_at": pending["starts_at"],
                     "p_ends_at": pending["ends_at"],
                     "p_requires_pickup": pending["requires_pickup"],
-                    "p_notes": None,
+                    "p_notes": pending.get("notes"),
                     "p_pickup_address": pending.get("pickup_address"),
                     "p_pickup_notes": None,
                     "p_source": "WHATSAPP_AI",

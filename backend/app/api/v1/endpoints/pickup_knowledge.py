@@ -8,6 +8,7 @@ from supabase import Client
 from app.api.v1.schemas import KnowledgeApproval, KnowledgeEntryCreate, PickupUpdate
 from app.core.audit import record_audit_log
 from app.core.database import execute_query
+from app.services.customer_notices import PICKUP_EVENTS, notify_status_event
 from app.security.auth import AuthenticatedUser, TenantContext, get_authenticated_supabase, get_current_user, require_module, require_roles, require_tenant_admin_mfa
 
 router = APIRouter(prefix="/tenants/{tenant_id}")
@@ -72,10 +73,16 @@ async def update_pickup(
         members = execute_query(client.table("tenant_memberships").select("user_id").eq("tenant_id", str(context.tenant_id)).eq("user_id", str(payload.driver_user_id)).eq("role", "DRIVER").eq("is_active", True).limit(1), operation="validate_driver_assignment")
         if not members:
             raise HTTPException(status_code=422, detail="Driver is not an active tenant member")
+    previous = execute_query(client.table("pickup_deliveries").select("status").eq("tenant_id", str(context.tenant_id)).eq("id", str(delivery_id)).limit(1), operation="get_pickup_previous_status") if payload.status else []
+    previous_status = previous[0]["status"] if previous else None
     rows = execute_query(client.table("pickup_deliveries").update(update).eq("tenant_id", str(context.tenant_id)).eq("id", str(delivery_id)).select("id,tenant_id,appointment_id,driver_user_id,address_line,planned_pickup_at,planned_delivery_at,status,notes"), operation="update_pickup")
     if not rows:
         raise HTTPException(status_code=404, detail="Delivery not found")
     await record_audit_log(tenant_id=context.tenant_id, actor_user_id=user.sub, action="pickup.update", resource_type="pickup_delivery", resource_id=delivery_id, metadata={"status": payload.status})
+    # The customer hears about the trip only when the status really changed (no repeated messages on retries).
+    event = PICKUP_EVENTS.get(payload.status or "")
+    if event and previous_status is not None and previous_status != payload.status:
+        await notify_status_event(context.tenant_id, str(rows[0]["appointment_id"]), event)
     return rows[0]
 
 

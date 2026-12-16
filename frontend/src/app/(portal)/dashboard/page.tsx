@@ -58,6 +58,9 @@ export default function DashboardPage() {
   // Fetching is an external sync; load updates state only after the API promise settles.
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, [load]);
+  const today = tenant ? localDateInputValue(new Date(), tenant.timezone) : "";
+  const completedToday = appointments.filter((appointment) => appointment.status === "COMPLETED").length;
+  const ridesToday = pickups.filter((pickup) => pickup.status === "DELIVERED" && localDateInputValue(pickup.planned_delivery_at, tenant?.timezone) === today).length;
   const handoffCount = conversations.filter((conversation) => conversation.mode === "HUMAN_HANDOFF").length;
 
   return <>
@@ -65,6 +68,8 @@ export default function DashboardPage() {
     {error && <div role="alert" className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{error}</div>}
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <Metric title="Agendamentos de hoje" value={loading ? "—" : String(appointments.length)} hint="na agenda do estabelecimento" icon="▦" color="emerald" href="/agenda" />
+      {tenant && ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "PROFESSIONAL"].includes(tenant.role) && <Metric title="Concluídos hoje" value={loading ? "—" : String(completedToday)} hint="atendimentos finalizados" icon="✔" color="emerald" href="/agenda" />}
+      {tenant?.vertical_type === "PETSHOP" && tenant.enabled_modules.pickup_delivery === true && <Metric title="Corridas concluídas hoje" value={loading ? "—" : String(ridesToday)} hint="ida e volta entregues" icon="⚑" color="blue" href="/leva-e-traz" />}
       {tenant?.vertical_type === "PETSHOP" && tenant.enabled_modules.pickup_delivery === true && <Metric title="Leva e traz" value={loading ? "—" : String(pickups.filter((pickup) => !["DELIVERED", "CANCELED"].includes(pickup.status)).length)} hint="entregas em andamento" icon="↗" color="blue" href="/leva-e-traz" />}
       {tenant && ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST"].includes(tenant.role) && <Metric title="Conversas WhatsApp" value={loading ? "—" : String(conversations.length)} hint="atendidas por IA e equipe" icon="◉" color="violet" href="/whatsapp" />}
       {tenant && ["TENANT_ADMIN", "MANAGER", "RECEPTIONIST"].includes(tenant.role) && <Metric title="Precisam de você" value={loading ? "—" : String(handoffCount)} hint="aguardando atendimento da equipe" icon="✦" color={handoffCount ? "amber" : "slate"} href="/whatsapp" />}

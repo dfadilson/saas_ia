@@ -5,9 +5,10 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from supabase import Client
 
-from app.api.v1.schemas import AppointmentOperationalCreate, AppointmentRead, AppointmentStatusUpdate
+from app.api.v1.schemas import AppointmentOperationalCreate, AppointmentRead, AppointmentStatusUpdate, AppointmentUpdate
 from app.core.audit import record_audit_log
 from app.core.database import execute_query
+from app.services.customer_notices import APPOINTMENT_EVENTS, notify_status_event
 from app.security.auth import (
     TenantContext,
     AuthenticatedUser,
@@ -123,7 +124,7 @@ def list_appointments(
     user: AuthenticatedUser = Depends(get_current_user),
     client: Client = Depends(get_authenticated_supabase),
 ) -> list[dict[str, Any]]:
-    query = client.table("appointments").select("id,tenant_id,customer_id,pet_id,service_id,professional_id,starts_at,ends_at,status,requires_pickup").eq("tenant_id", str(context.tenant_id))
+    query = client.table("appointments").select("id,tenant_id,customer_id,pet_id,service_id,professional_id,starts_at,ends_at,status,requires_pickup,notes").eq("tenant_id", str(context.tenant_id))
     if date:
         from datetime import datetime, time, timedelta
         from zoneinfo import ZoneInfo
@@ -160,6 +161,63 @@ async def delete_appointment(
     await record_audit_log(tenant_id=context.tenant_id, actor_user_id=user.sub, action="appointment.delete", resource_type="appointment", resource_id=appointment_id, metadata={"requires_pickup": bool(rows[0].get("requires_pickup"))})
 
 
+@router.patch("/{appointment_id}")
+async def update_appointment(
+    tenant_id: UUID,
+    appointment_id: UUID,
+    payload: AppointmentUpdate,
+    context: TenantContext = Depends(require_roles({"TENANT_ADMIN", "MANAGER", "RECEPTIONIST"})),
+    _mfa: TenantContext = Depends(require_tenant_admin_mfa()),
+    user: AuthenticatedUser = Depends(get_current_user),
+    client: Client = Depends(get_authenticated_supabase),
+) -> dict[str, Any]:
+    """Change the day/time (same duration, same availability rules) and/or the observations of an appointment."""
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+    current = execute_query(client.table("appointments").select("id,service_id,professional_id,starts_at,ends_at,status,requires_pickup").eq("tenant_id", str(context.tenant_id)).eq("id", str(appointment_id)).limit(1), operation="get_appointment_for_update")
+    if not current:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    row = current[0]
+    if row["status"] in {"COMPLETED", "CANCELED", "NO_SHOW"}:
+        raise HTTPException(status_code=409, detail="Appointment is already closed")
+    changes: dict[str, Any] = {}
+    if "notes" in payload.model_fields_set:
+        changes["notes"] = (payload.notes or "").strip() or None
+    if payload.starts_at is not None:
+        old_start = datetime.fromisoformat(str(row["starts_at"]).replace("Z", "+00:00"))
+        old_end = datetime.fromisoformat(str(row["ends_at"]).replace("Z", "+00:00"))
+        new_start = payload.starts_at.astimezone(timezone.utc)
+        if new_start <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=422, detail="Choose a future day and time")
+        duration = old_end - old_start
+        new_end = new_start + duration
+        if new_start != old_start:
+            from app.core.supabase import get_service_supabase_client
+            from app.services.scheduling import available_slots
+            tenant = execute_query(client.table("tenants").select("timezone").eq("id", str(context.tenant_id)).limit(1), operation="get_tenant_timezone")[0]
+            local_day = new_start.astimezone(ZoneInfo(tenant["timezone"])).date().isoformat()
+            wanted = payload.professional_id or (UUID(str(row["professional_id"])) if row.get("professional_id") else None)
+            candidates = available_slots(client, context, local_day, UUID(str(row["service_id"])), wanted, user.sub, int(duration.total_seconds() // 60), roster_client=get_service_supabase_client(), exclude_appointment_id=str(appointment_id))
+            matching = [item for item in candidates if datetime.fromisoformat(item["starts_at"]) == new_start and datetime.fromisoformat(item["ends_at"]) == new_end]
+            if not matching:
+                raise HTTPException(status_code=409, detail="Requested time is unavailable")
+            if row.get("requires_pickup"):
+                from app.services.pickup_capacity import count_drivers, has_free_driver, load_busy_stops
+                service_db = get_service_supabase_client()
+                if not has_free_driver(count_drivers(service_db, context.tenant_id), load_busy_stops(service_db, context.tenant_id, new_start, str(appointment_id)), new_start, new_end):
+                    raise HTTPException(status_code=409, detail="No driver is free for pickup at this time")
+            changes.update({"starts_at": new_start.isoformat(), "ends_at": new_end.isoformat(), "professional_id": matching[0]["professional_id"]})
+    elif payload.professional_id is not None:
+        raise HTTPException(status_code=422, detail="Choose a new time to change the attendant")
+    if not changes:
+        raise HTTPException(status_code=422, detail="No change supplied")
+    rows = execute_query(client.table("appointments").update(changes).eq("tenant_id", str(context.tenant_id)).eq("id", str(appointment_id)).select("id,tenant_id,customer_id,pet_id,service_id,professional_id,starts_at,ends_at,status,requires_pickup,notes"), operation="update_appointment")
+    if not rows:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    await record_audit_log(tenant_id=context.tenant_id, actor_user_id=user.sub, action="appointment.update", resource_type="appointment", resource_id=appointment_id, metadata={"changed_fields": sorted(changes)})
+    return rows[0]
+
+
 @router.patch("/{appointment_id}/status")
 async def update_appointment_status(
     tenant_id: UUID,
@@ -173,6 +231,8 @@ async def update_appointment_status(
     allowed = {"PENDING_CONFIRMATION", "CONFIRMED", "IN_PROGRESS", "COMPLETED", "CANCELED", "NO_SHOW"}
     if payload.status not in allowed:
         raise HTTPException(status_code=422, detail="Invalid appointment status")
+    previous_rows = execute_query(client.table("appointments").select("status").eq("tenant_id", str(context.tenant_id)).eq("id", str(appointment_id)).limit(1), operation="get_appointment_previous_status")
+    previous_status = previous_rows[0]["status"] if previous_rows else None
     query = client.table("appointments").update({"status": payload.status}).eq("tenant_id", str(context.tenant_id)).eq("id", str(appointment_id))
     if context.role == "PROFESSIONAL":
         if payload.status not in {"IN_PROGRESS", "COMPLETED", "NO_SHOW"}:
@@ -192,4 +252,7 @@ async def update_appointment_status(
     if not rows:
         raise HTTPException(status_code=404, detail="Appointment not found")
     await record_audit_log(tenant_id=context.tenant_id, actor_user_id=user.sub, action="appointment.status_change", resource_type="appointment", resource_id=appointment_id, metadata={"status": payload.status})
+    event = APPOINTMENT_EVENTS.get(payload.status)
+    if event and previous_status is not None and previous_status != payload.status:
+        await notify_status_event(context.tenant_id, str(appointment_id), event)
     return rows[0]

@@ -14,11 +14,11 @@ const statusLabels: Record<string, string> = {
   EN_ROUTE_DELIVERY: "A caminho da entrega", DELIVERED: "Entregue", CANCELED: "Cancelado",
 };
 const nextStatus: Record<string, { value: string; label: string }> = {
-  SCHEDULED: { value: "EN_ROUTE_PICKUP", label: "Saí para a busca" },
+  SCHEDULED: { value: "EN_ROUTE_PICKUP", label: "Iniciar busca" },
   EN_ROUTE_PICKUP: { value: "PICKED_UP", label: "Pet coletado" },
   PICKED_UP: { value: "AT_SHOP", label: "Chegou ao estabelecimento" },
-  AT_SHOP: { value: "EN_ROUTE_DELIVERY", label: "Saí para a entrega" },
-  EN_ROUTE_DELIVERY: { value: "DELIVERED", label: "Entregue" },
+  AT_SHOP: { value: "EN_ROUTE_DELIVERY", label: "Voltando" },
+  EN_ROUTE_DELIVERY: { value: "DELIVERED", label: "Corrida concluída (ida e volta)" },
 };
 const field = "rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs outline-none transition focus:border-blue-700 disabled:opacity-60";
 

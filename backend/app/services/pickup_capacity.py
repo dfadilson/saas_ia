@@ -56,15 +56,15 @@ def count_drivers(db: Client, tenant_id: UUID) -> int:
     return len(rows)
 
 
-def load_busy_stops(db: Client, tenant_id: UUID, around: datetime) -> list[Interval]:
-    """Stops of the tenant within roughly a day of `around` (tenant-filtered query)."""
+def load_busy_stops(db: Client, tenant_id: UUID, around: datetime, exclude_appointment_id: str | None = None) -> list[Interval]:
+    """Stops of the tenant within roughly a day of `around` (tenant-filtered query); one appointment can be left out (reschedule)."""
     low = (around - timedelta(days=1)).isoformat()
     high = (around + timedelta(days=1)).isoformat()
     rows = execute_query(
-        db.table("pickup_deliveries").select("planned_pickup_at,planned_delivery_at,status").eq("tenant_id", str(tenant_id)).gte("planned_delivery_at", low).lte("planned_pickup_at", high),
+        db.table("pickup_deliveries").select("appointment_id,planned_pickup_at,planned_delivery_at,status").eq("tenant_id", str(tenant_id)).gte("planned_delivery_at", low).lte("planned_pickup_at", high),
         operation="pickup_load_busy_stops",
     )
-    return busy_stops(rows)
+    return busy_stops([row for row in rows if not exclude_appointment_id or str(row.get("appointment_id")) != str(exclude_appointment_id)])
 
 
 def filter_slots_with_driver(db: Client, tenant_id: UUID, slots: list[dict[str, Any]]) -> list[dict[str, Any]]:
