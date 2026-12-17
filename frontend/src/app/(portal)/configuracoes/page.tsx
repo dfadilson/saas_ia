@@ -158,6 +158,7 @@ export default function SettingsPage() {
         </Panel>
         <AssistantSettingsPanel />
         <PickupPricePanel />
+        <PickupTogetherPanel />
         <BusinessHoursPanel />
         <WhatsAppConnectionPanel />
       </div>
@@ -248,6 +249,56 @@ function fieldToCents(value: string): number | null | "invalid" {
   if (!/^\d+(\.\d{1,2})?$/.test(text)) return "invalid";
   const cents = Math.round(Number(text) * 100);
   return cents <= 100000000 ? cents : "invalid";
+}
+
+function PickupTogetherPanel() {
+  const { tenant } = usePortal();
+  const canManage = tenant ? ["TENANT_ADMIN", "MANAGER"].includes(tenant.role) : false;
+  const available = Boolean(tenant && tenant.vertical_type === "PETSHOP" && tenant.enabled_modules.pickup_delivery === true);
+  const [together, setTogether] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: "saved" | "error"; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!tenant || !canManage || !available) return;
+    let active = true;
+    api.tenantSettings(tenant.tenant_id).then((settings) => {
+      if (active) setTogether(settings.pickup_group_together === true);
+    }).catch((cause: unknown) => {
+      if (active) setFeedback({ kind: "error", text: cause instanceof Error ? cause.message : "Não foi possível carregar a configuração." });
+    });
+    return () => { active = false; };
+  }, [tenant, canManage, available]);
+
+  async function choose(value: boolean) {
+    if (!tenant || !canManage || busy || together === value) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const saved = await api.updateTenantSettings(tenant.tenant_id, { pickup_group_together: value });
+      setTogether(saved.pickup_group_together === true);
+      setFeedback({ kind: "saved", text: value ? "Pets do mesmo pedido agora são buscados e entregues juntos." : "Cada pet agora tem a sua busca e entrega." });
+    } catch (cause) {
+      setFeedback({ kind: "error", text: cause instanceof Error ? cause.message : "Não foi possível salvar." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!tenant || !canManage || !available) return null;
+  const option = (value: boolean, label: string) => (
+    <button type="button" role="radio" aria-checked={together === value} disabled={together === null || busy} onClick={() => void choose(value)} className={`rounded-xl border px-5 py-3 text-sm font-semibold disabled:opacity-60 ${together === value ? "border-blue-800 bg-blue-50 text-blue-900" : "border-slate-200 bg-white text-slate-700"}`}>{label}</button>
+  );
+  return (
+    <Panel title="Pets do mesmo cliente na mesma viagem" subtitle="Quando um cliente agenda 2 ou mais pets de uma vez">
+      <p className="text-sm leading-6 text-slate-600">Buscar e entregar os pets do mesmo pedido juntos? Com &quot;Sim&quot;, o motorista busca todos antes do primeiro atendimento e entrega todos depois do último (ex.: pets às 15h e 16h: busca às 14h40 e entrega às 17h20), conta como uma parada e o leva e traz é cobrado uma vez. Com &quot;Não&quot;, cada pet tem a sua busca e entrega e o valor é cobrado por pet.</p>
+      <div role="radiogroup" aria-label="Buscar e entregar os pets juntos" className="mt-4 flex gap-3">
+        {option(true, "Sim")}
+        {option(false, "Não")}
+      </div>
+      {feedback && <p role={feedback.kind === "error" ? "alert" : "status"} className={`mt-4 rounded-lg p-3 text-sm ${feedback.kind === "error" ? "bg-rose-50 text-rose-800" : "bg-blue-50 text-blue-800"}`}>{feedback.text}</p>}
+    </Panel>
+  );
 }
 
 function PickupPricePanel() {

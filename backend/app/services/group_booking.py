@@ -17,13 +17,15 @@ Tentative = tuple[str | None, str, str]
 SlotsFor = Callable[[int, list[Tentative]], list[Slot]]
 # accepts(slot, already_placed) -> False rejects a slot for this pet (e.g. no driver for its pickup).
 Accepts = Callable[[Slot, list[Slot]], bool]
+# plan_ok(complete_plan) -> False rejects the whole plan (e.g. no driver for a shared trip around all the pets).
+PlanOk = Callable[[list[Slot]], bool]
 
 
 def _parse(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def plan_group(durations: list[int], start: datetime, slots_for: SlotsFor, accepts: Accepts | None = None) -> list[Slot] | None:
+def plan_group(durations: list[int], start: datetime, slots_for: SlotsFor, accepts: Accepts | None = None, plan_ok: PlanOk | None = None) -> list[Slot] | None:
     """Place every pet in order. The first pet starts exactly at `start`; each next pet takes the earliest free slot at or
     after `start` that does not collide with the pets already placed (another attendant at the same time if one is free).
     Returns one slot per pet, in the same order as `durations`, or None when someone cannot be placed."""
@@ -39,15 +41,17 @@ def plan_group(durations: list[int], start: datetime, slots_for: SlotsFor, accep
             return None
         # min keeps the first of equal starts: attendants come oldest first, so the first free one is used.
         placed.append(min(candidates, key=lambda slot: _parse(slot["starts_at"])))
+    if plan_ok is not None and not plan_ok(placed):
+        return None
     return placed
 
 
-def plan_options(durations: list[int], slots_for: SlotsFor, accepts: Accepts | None = None, limit: int = MAX_OPTIONS) -> list[list[Slot]]:
+def plan_options(durations: list[int], slots_for: SlotsFor, accepts: Accepts | None = None, limit: int = MAX_OPTIONS, plan_ok: PlanOk | None = None) -> list[list[Slot]]:
     """Up to `limit` complete plans, one per distinct start of the first pet, earliest first."""
     first_starts = sorted({_parse(slot["starts_at"]) for slot in slots_for(durations[0], [])})
     options: list[list[Slot]] = []
     for start in first_starts:
-        plan = plan_group(durations, start, slots_for, accepts)
+        plan = plan_group(durations, start, slots_for, accepts, plan_ok)
         if plan is not None:
             options.append(plan)
         if len(options) >= limit:

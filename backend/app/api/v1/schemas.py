@@ -18,6 +18,8 @@ class TenantSettingsUpdate(StrictModel):
     pickup_price_cents: int | None = Field(default=None, ge=0, le=100000000)
     delivery_price_cents: int | None = Field(default=None, ge=0, le=100000000)
     pickup_delivery_price_cents: int | None = Field(default=None, ge=0, le=100000000)
+    # true = pets of the same order are picked up and delivered together in one trip.
+    pickup_group_together: bool | None = None
 
     @model_validator(mode="after")
     def validate_settings(self) -> "TenantSettingsUpdate":
@@ -25,6 +27,8 @@ class TenantSettingsUpdate(StrictModel):
             raise ValueError("At least one setting must be provided")
         if self.ai_auto_resume_minutes not in (None, 10, 30, 1440):
             raise ValueError("ai_auto_resume_minutes must be 10, 30, 1440 or null")
+        if "pickup_group_together" in self.model_fields_set and self.pickup_group_together is None:
+            raise ValueError("pickup_group_together cannot be null")
         if "appointment_buffer_minutes" in self.model_fields_set and self.appointment_buffer_minutes is None:
             raise ValueError("appointment_buffer_minutes cannot be null")
         if "last_booking_lead_minutes" in self.model_fields_set and self.last_booking_lead_minutes not in (0, 15, 30, 60, 120):

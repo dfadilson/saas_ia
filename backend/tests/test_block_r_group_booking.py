@@ -333,7 +333,7 @@ def _petshop_db() -> _Db:
 def test_group_availability_returns_one_time_per_pet(monkeypatch: pytest.MonkeyPatch) -> None:
     db = _petshop_db()
     agent = _agent_with(monkeypatch, db)
-    monkeypatch.setattr(WhatsAppAgent, "_group_planner", staticmethod(lambda *_a: (_fake_slots_for(["a", "b"]), None)))
+    monkeypatch.setattr(WhatsAppAgent, "_group_planner", staticmethod(lambda *_a: (_fake_slots_for(["a", "b"]), None, None)))
     result = agent._check_availability(TENANT, {"service_name": "Banho", "date": "2035-05-07", "pet_names": ["Seiya", "Mel"]}, {"customer_id": CUSTOMER})
     assert result["available"] is True and result["grupo"] is True
     assert result["opcoes"][0]["horarios"][0]["pet"] == "Seiya" and len(result["opcoes"][0]["horarios"]) == 2
@@ -363,7 +363,7 @@ def test_group_proposal_is_stored_with_every_pet_and_requires_confirmation(monke
     monkeypatch.setattr(agent_module, "_existing_appointment", lambda *_a: None)
 
     def planner(resolved, day_text, leg, wants_pickup):
-        return _fake_slots_for(["a", "b"], origin=datetime.fromisoformat(f"{day_text}T12:00:00+00:00")), None
+        return _fake_slots_for(["a", "b"], origin=datetime.fromisoformat(f"{day_text}T12:00:00+00:00")), None, None
 
     monkeypatch.setattr(WhatsAppAgent, "_group_planner", staticmethod(planner))
     conversation = {"id": "conv-1", "customer_id": CUSTOMER}

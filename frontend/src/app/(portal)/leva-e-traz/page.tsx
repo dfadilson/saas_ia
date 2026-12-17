@@ -6,7 +6,8 @@ import { formatDateLong, formatTime, localDateInputValue } from "@/lib/format";
 import { InlineError, LoadingRows, PageTitle, Panel } from "@/components/page-title";
 import { usePortal } from "@/components/portal-context";
 
-type Stop = { key: string; kind: "BUSCA" | "ENTREGA"; at: string; pickup: PickupDelivery; done: boolean };
+// `together` lists every pet of a shared trip (same trip_group_id), including the stop's own pickup; empty for a single pet.
+type Stop = { key: string; kind: "BUSCA" | "ENTREGA"; at: string; pickup: PickupDelivery; done: boolean; together: PickupDelivery[] };
 
 const BUSCA_DONE = new Set(["PICKED_UP", "AT_SHOP", "EN_ROUTE_DELIVERY", "DELIVERED"]);
 const statusLabels: Record<string, string> = {
@@ -92,11 +93,24 @@ export default function PickupAgendaPage() {
       if (pickup.status === "CANCELED") continue;
       // Only the stops the shop actually runs: both for the round trip, one for a one-way leg.
       const candidates: Stop[] = [];
-      if (pickup.leg !== "DELIVERY_ONLY") candidates.push({ key: `${pickup.id}:busca`, kind: "BUSCA", at: pickup.planned_pickup_at, pickup, done: BUSCA_DONE.has(pickup.status) });
-      if (pickup.leg !== "PICKUP_ONLY") candidates.push({ key: `${pickup.id}:entrega`, kind: "ENTREGA", at: pickup.planned_delivery_at, pickup, done: pickup.status === "DELIVERED" });
+      if (pickup.leg !== "DELIVERY_ONLY") candidates.push({ key: `${pickup.id}:busca`, kind: "BUSCA", at: pickup.planned_pickup_at, pickup, done: BUSCA_DONE.has(pickup.status), together: [] });
+      if (pickup.leg !== "PICKUP_ONLY") candidates.push({ key: `${pickup.id}:entrega`, kind: "ENTREGA", at: pickup.planned_delivery_at, pickup, done: pickup.status === "DELIVERED", together: [] });
       for (const stop of candidates) if (localDateInputValue(new Date(stop.at), zone) === date) result.push(stop);
     }
-    return result.sort((left, right) => left.at.localeCompare(right.at));
+    // Pets of the same shared trip are one stop: one pickup and one delivery for all of them.
+    const merged: Stop[] = [];
+    const byTrip = new Map<string, Stop>();
+    for (const stop of result) {
+      const trip = stop.pickup.trip_group_id;
+      if (!trip) { merged.push(stop); continue; }
+      const mapKey = `${trip}:${stop.kind}`;
+      const first = byTrip.get(mapKey);
+      if (first) { first.together.push(stop.pickup); continue; }
+      const head = { ...stop, key: mapKey, together: [stop.pickup] };
+      byTrip.set(mapKey, head);
+      merged.push(head);
+    }
+    return merged.sort((left, right) => left.at.localeCompare(right.at));
   }, [rows, date, tenant?.timezone]);
 
   async function advance(pickup: PickupDelivery, status: string) {
@@ -104,7 +118,9 @@ export default function PickupAgendaPage() {
     setBusy(pickup.id);
     try {
       const updated = await api.updatePickup(tenant.tenant_id, pickup.id, { status });
-      setRows((current) => current.map((item) => item.id === pickup.id ? { ...item, ...updated } : item));
+      // A shared trip moves every pet at once; reload so all of them show the new step.
+      if (pickup.trip_group_id) setRows(await api.pickups(tenant.tenant_id));
+      else setRows((current) => current.map((item) => item.id === pickup.id ? { ...item, ...updated } : item));
       setError("");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Não foi possível atualizar a parada.");
@@ -116,7 +132,8 @@ export default function PickupAgendaPage() {
     setBusy(pickup.id);
     try {
       const updated = await api.updatePickup(tenant.tenant_id, pickup.id, { driver_user_id: driverId || null });
-      setRows((current) => current.map((item) => item.id === pickup.id ? { ...item, ...updated } : item));
+      if (pickup.trip_group_id) setRows(await api.pickups(tenant.tenant_id));
+      else setRows((current) => current.map((item) => item.id === pickup.id ? { ...item, ...updated } : item));
       setError("");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Não foi possível atribuir o motorista.");
@@ -179,13 +196,15 @@ export default function PickupAgendaPage() {
             const appointment = appointments[stop.pickup.appointment_id];
             const customer = appointment ? customers[appointment.customer_id] : undefined;
             const pet = appointment?.pet_id ? pets[appointment.pet_id] : undefined;
+            // Shared trip: name every pet of the trip (e.g. "Seiya e Mel").
+            const tripNames = stop.together.length > 1 ? stop.together.map((member) => { const memberPet = appointments[member.appointment_id]?.pet_id; return (memberPet ? pets[memberPet]?.name : undefined) ?? "Pet"; }) : [];
             const next = nextStatusFor(stop.pickup);
             const isMine = canManage || (tenant.role === "DRIVER");
             return <li key={stop.key} className={`flex flex-col gap-3 border-b border-slate-100 py-3 last:border-b-0 lg:flex-row lg:flex-wrap lg:items-center ${stop.done ? "opacity-60" : ""}`}>
               <div className="w-20 shrink-0 text-sm font-bold text-slate-900">{formatTime(stop.at, tenant.timezone)}</div>
               <span className={`w-fit shrink-0 rounded-full px-2.5 py-1 text-[10px] font-semibold ${stop.kind === "BUSCA" ? "bg-blue-50 text-blue-800" : "bg-amber-50 text-amber-900"}`}>{stop.kind === "BUSCA" ? "Busca" : "Entrega"}</span>
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-semibold text-slate-900">{pet?.name ?? "Pet"}{customer ? ` · ${customer.full_name}` : ""}{stop.pickup.leg && legLabels[stop.pickup.leg] ? ` · ${legLabels[stop.pickup.leg]}` : ""}</p>
+                <p className="text-sm font-semibold text-slate-900">{tripNames.length > 1 ? tripNames.join(" e ") : (pet?.name ?? "Pet")}{customer ? ` · ${customer.full_name}` : ""}{stop.pickup.leg && legLabels[stop.pickup.leg] ? ` · ${legLabels[stop.pickup.leg]}` : ""}{tripNames.length > 1 ? " · viagem juntos" : ""}</p>
                 <p className="truncate text-xs text-slate-500">{stop.pickup.address_line}</p>
                 {stop.pickup.notes && <p className="truncate text-[11px] text-amber-900">📝 {stop.pickup.notes}</p>}
               </div>

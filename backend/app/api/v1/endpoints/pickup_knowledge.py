@@ -36,7 +36,7 @@ def list_pickups(
 ) -> list[dict[str, Any]]:
     if context.role not in {"TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "DRIVER"}:
         raise HTTPException(status_code=403, detail="Insufficient role")
-    q = client.table("pickup_deliveries").select("id,tenant_id,appointment_id,driver_user_id,address_line,planned_pickup_at,planned_delivery_at,status,notes,created_at,leg").eq("tenant_id", str(context.tenant_id))
+    q = client.table("pickup_deliveries").select("id,tenant_id,appointment_id,driver_user_id,address_line,planned_pickup_at,planned_delivery_at,status,notes,created_at,leg,trip_group_id").eq("tenant_id", str(context.tenant_id))
     q = _scope_pickup_query(q, context.role, user.sub)
     if status_filter:
         if status_filter not in PICKUP_STATUSES:
@@ -84,9 +84,17 @@ async def update_pickup(
             raise HTTPException(status_code=422, detail="Driver is not an active tenant member")
     previous = execute_query(client.table("pickup_deliveries").select("status").eq("tenant_id", str(context.tenant_id)).eq("id", str(delivery_id)).limit(1), operation="get_pickup_previous_status") if payload.status else []
     previous_status = previous[0]["status"] if previous else None
-    rows = execute_query(client.table("pickup_deliveries").update(update).eq("tenant_id", str(context.tenant_id)).eq("id", str(delivery_id)).select("id,tenant_id,appointment_id,driver_user_id,address_line,planned_pickup_at,planned_delivery_at,status,notes"), operation="update_pickup")
+    rows = execute_query(client.table("pickup_deliveries").update(update).eq("tenant_id", str(context.tenant_id)).eq("id", str(delivery_id)).select("id,tenant_id,appointment_id,driver_user_id,address_line,planned_pickup_at,planned_delivery_at,status,notes,leg,trip_group_id"), operation="update_pickup")
     if not rows:
         raise HTTPException(status_code=404, detail="Delivery not found")
+    # Pets of a shared trip travel together: the driver and the status step apply to the whole trip (a cancel stays with its pet).
+    trip_group_id = rows[0].get("trip_group_id")
+    shared_update = {key: value for key, value in update.items() if key in {"status", "driver_user_id"} and not (key == "status" and value == "CANCELED")}
+    if trip_group_id and shared_update:
+        peers = client.table("pickup_deliveries").update(shared_update).eq("tenant_id", str(context.tenant_id)).eq("trip_group_id", str(trip_group_id)).neq("id", str(delivery_id)).neq("status", "CANCELED").neq("status", "DELIVERED")
+        if "status" in shared_update and previous_status:
+            peers = peers.eq("status", previous_status)
+        execute_query(peers, operation="update_pickup_trip_peers")
     await record_audit_log(tenant_id=context.tenant_id, actor_user_id=user.sub, action="pickup.update", resource_type="pickup_delivery", resource_id=delivery_id, metadata={"status": payload.status})
     # The customer hears about the trip only when the status really changed (no repeated messages on retries).
     event = PICKUP_EVENTS.get(payload.status or "")

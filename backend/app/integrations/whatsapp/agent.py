@@ -161,7 +161,7 @@ _GROUP_RULE = (
     "Vários pets: quando o cliente quiser atender 2 ou mais pets no mesmo dia com o mesmo serviço, informe todos os nomes em pet_names "
     "(em check_availability e em create_appointment, no lugar de pet_name), nunca chame create_appointment uma vez por pet e peça uma única confirmação. "
     "O sistema monta as opções: pets no mesmo horário quando há atendentes livres e um depois do outro quando não há. "
-    "Apresente cada opção dizendo o horário de cada pet e o total retornado. Os pets de um mesmo pedido usam o mesmo serviço; "
+    "Apresente cada opção dizendo o horário de cada pet e o total retornado. Se o resultado trouxer 'viagem_compartilhada' true, explique que os pets são buscados e entregues juntos em uma única viagem e que o leva e traz é cobrado uma vez ('preco_leva_e_traz'). Os pets de um mesmo pedido usam o mesmo serviço; "
     "se o cliente quiser serviços diferentes para cada pet, faça um pedido por vez. Nunca invente horários: use somente as opções retornadas."
 )
 
@@ -568,7 +568,7 @@ class WhatsAppAgent:
         from app.security.auth import TenantContext
         from app.services.quote_service import quote_service
         db = self._db()
-        tenant_rows = execute_query(db.table("tenants").select(f"name,timezone,vertical_type,enabled_modules,{_PRICE_SELECT}").eq("id", str(tenant_id)).eq("is_active", True).limit(1), operation="whatsapp_group_tenant")
+        tenant_rows = execute_query(db.table("tenants").select(f"name,timezone,vertical_type,enabled_modules,pickup_group_together,{_PRICE_SELECT}").eq("id", str(tenant_id)).eq("is_active", True).limit(1), operation="whatsapp_group_tenant")
         if not tenant_rows:
             return {"error": {"available": False}}
         tenant = tenant_rows[0]
@@ -603,10 +603,11 @@ class WhatsAppAgent:
         return {"db": db, "tenant": tenant, "service": service, "entries": entries, "context": context, "customer_id": str(customer_id)}
 
     @staticmethod
-    def _group_planner(resolved: dict[str, Any], day_text: str, leg: str, wants_pickup: bool) -> tuple[Any, Any]:
-        """(slots_for, accepts) for the planner: slots read the day once, tentative bookings block their attendant,
-        and with leva e traz each pet needs a free driver counting the pets already placed."""
-        from app.services.pickup_capacity import count_drivers, has_free_driver, load_busy_stops, stops_for
+    def _group_planner(resolved: dict[str, Any], day_text: str, leg: str, wants_pickup: bool) -> tuple[Any, Any, Any]:
+        """(slots_for, accepts, plan_ok) for the planner: slots read the day once, tentative bookings block their attendant.
+        With leva e traz each pet needs a free driver counting the pets already placed; when the tenant picks pets up together
+        the pets form ONE trip, so only the whole plan is checked (one pickup before the first pet, one delivery after the last)."""
+        from app.services.pickup_capacity import count_drivers, has_free_driver, load_busy_stops, stops_for, trip_has_free_driver
         from app.services.scheduling import available_slots
         db, context, service = resolved["db"], resolved["context"], resolved["service"]
         service_id = UUID(str(service["id"]))
@@ -619,23 +620,40 @@ class WhatsAppAgent:
             return available_slots(db, context, day_text, service_id, None, UUID(int=0), duration, extra_busy=tentative, cache=cache)
 
         if not wants_pickup:
-            return slots_for, None
+            return slots_for, None, None
         drivers = count_drivers(db, context.tenant_id)
         busy = load_busy_stops(db, context.tenant_id, datetime.fromisoformat(f"{day_text}T12:00:00+00:00"))
+
+        if resolved["tenant"].get("pickup_group_together") is True:
+            def trip_ok(plan: list[dict[str, Any]]) -> bool:
+                first = min(moment(slot["starts_at"]) for slot in plan)
+                last = max(moment(slot["ends_at"]) for slot in plan)
+                return trip_has_free_driver(drivers, busy, first, last, leg)
+
+            return slots_for, None, trip_ok
 
         def accepts(slot: dict[str, Any], placed: list[dict[str, Any]]) -> bool:
             earlier = [stop for item in placed for stop in stops_for(moment(item["starts_at"]), moment(item["ends_at"]), leg)]
             return has_free_driver(drivers, busy + earlier, moment(slot["starts_at"]), moment(slot["ends_at"]), leg)
 
-        return slots_for, accepts
+        return slots_for, accepts, None
+
+    @staticmethod
+    def _shared_trip(tenant: dict[str, Any], pickup: bool) -> bool:
+        return pickup and tenant.get("pickup_group_together") is True
 
     @staticmethod
     def _group_pricing(tenant: dict[str, Any], entries: list[dict[str, Any]], leg: str | None) -> dict[str, Any]:
-        """Services plus transport; each pet has its own trip, so the transport price counts once per pet."""
+        """Services plus transport. Separate trips charge the transport once per pet; a shared trip charges it once."""
         services_total = sum((Decimal(str(entry["quote"].price if entry["quote"].price is not None else 0)) for entry in entries), Decimal(0))
         cents = pickup_price_cents(tenant, leg) if leg else 0
-        total = services_total + Decimal(cents * len(entries)) / 100
-        return {"preco_leva_e_traz_por_pet": _money(cents) if leg else None, "total": f"{total:.2f}"}
+        shared = bool(leg) and tenant.get("pickup_group_together") is True
+        transport = Decimal(cents * (1 if shared else len(entries))) / 100
+        total = services_total + transport
+        result: dict[str, Any] = {"total": f"{total:.2f}", "viagem_compartilhada": shared}
+        if leg:
+            result["preco_leva_e_traz" if shared else "preco_leva_e_traz_por_pet"] = _money(cents)
+        return result
 
     def _check_group_availability(self, tenant_id: UUID, args: dict[str, Any], conversation: dict[str, Any], pet_names: list[str]) -> dict[str, Any]:
         resolved = self._resolve_group(tenant_id, conversation, args, pet_names)
@@ -645,8 +663,8 @@ class WhatsAppAgent:
         wants_pickup = args.get("requires_pickup") is True and (tenant.get("enabled_modules") or {}).get("pickup_delivery") is True
         leg = normalize_leg(args.get("pickup_leg")) if wants_pickup else LEG_BOTH
         try:
-            slots_for, accepts = self._group_planner(resolved, str(args["date"]), leg, wants_pickup)
-            options = plan_options([entry["quote"].duration_minutes for entry in entries], slots_for, accepts)
+            slots_for, accepts, plan_ok = self._group_planner(resolved, str(args["date"]), leg, wants_pickup)
+            options = plan_options([entry["quote"].duration_minutes for entry in entries], slots_for, accepts, plan_ok=plan_ok)
         except Exception as exc:
             logger.warning("whatsapp_group_availability_failed error_type=%s detail=%s", type(exc).__name__, str(exc))
             return {"available": False, "reason": "Data inválida"}
@@ -664,6 +682,7 @@ class WhatsAppAgent:
             "pets": [{"pet": entry["pet"]["name"], "price": str(entry["quote"].price), "duration_minutes": entry["quote"].duration_minutes} for entry in entries],
             "requires_pickup": wants_pickup, "pickup_leg": leg if wants_pickup else None,
             **self._group_pricing(tenant, entries, leg if wants_pickup else None),
+            **({"viagem": "Os pets saem e voltam juntos: busca 20 minutos antes do primeiro horário e entrega 20 minutos depois do último"} if self._shared_trip(tenant, wants_pickup) else {}),
             "instruction": "Apresente as opções com o horário de cada pet; ao propor, envie em create_appointment o 'starts_at' da opção escolhida e os mesmos pet_names.",
         }
 
@@ -695,8 +714,8 @@ class WhatsAppAgent:
             if address_needs_complement(address):
                 return {"available": False, "reason": "Parece um prédio ou condomínio: pergunte o bloco, o número do apartamento e algum complemento antes de propor"}
         try:
-            slots_for, accepts = self._group_planner(resolved, local_day.isoformat(), leg, pickup)
-            plan = plan_group([entry["quote"].duration_minutes for entry in entries], starts_at.astimezone(timezone.utc), slots_for, accepts)
+            slots_for, accepts, plan_ok = self._group_planner(resolved, local_day.isoformat(), leg, pickup)
+            plan = plan_group([entry["quote"].duration_minutes for entry in entries], starts_at.astimezone(timezone.utc), slots_for, accepts, plan_ok)
         except Exception as exc:
             logger.warning("whatsapp_group_booking_failed error_type=%s detail=%s", type(exc).__name__, str(exc))
             return {"available": False, "reason": "Data inválida"}
@@ -714,6 +733,7 @@ class WhatsAppAgent:
             "requires_pickup": pickup,
             "pickup_leg": leg if pickup else None,
             "pickup_address": address.strip() if pickup else None,
+            "shared_trip": self._shared_trip(tenant, pickup),
         }
         expires = datetime.now(timezone.utc) + timedelta(minutes=15)
         execute_query(db.table("conversations").update({"pending_appointment": pending, "pending_appointment_expires_at": expires.isoformat()}).eq("tenant_id", str(tenant_id)).eq("id", conversation["id"]), operation="save_whatsapp_group_proposal")
@@ -917,7 +937,8 @@ def _group_confirmation_text(db: Any, tenant_id: UUID, pending: dict[str, Any]) 
             lines.append(f"• {service_name} para {pet[0]['name'] if pet else 'seu pet'}, {when}")
         text = "Agendamentos confirmados:\n" + "\n".join(lines)
         if pending.get("requires_pickup"):
-            text += "\n" + _pickup_confirmation_text(normalize_leg(pending.get("pickup_leg"))).strip() + " Cada pet tem a sua busca e entrega."
+            together = " Buscamos e entregamos os pets juntos, em uma só viagem." if pending.get("shared_trip") else " Cada pet tem a sua busca e entrega."
+            text += "\n" + _pickup_confirmation_text(normalize_leg(pending.get("pickup_leg"))).strip() + together
         notes = next((item.get("notes") for item in pending["items"] if item.get("notes")), None)
         if notes:
             text += f"\nAnotei para a equipe: {notes}"
