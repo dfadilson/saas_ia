@@ -2,6 +2,7 @@ const benefits = [
   ["Atendimento 24h no WhatsApp", "A IA responde seus clientes, tira dúvidas sobre serviços e valores e propõe horários a qualquer hora, inclusive fora do expediente."],
   ["Agenda que respeita o seu negócio", "Considera horário de funcionamento, equipe e duração de cada serviço, para que ninguém marque um horário que não existe."],
   ["Você no controle", "A IA só confirma um agendamento depois do “sim” escrito do cliente, e sua equipe pode assumir a conversa quando quiser."],
+  ["Leva e traz organizado", "Se você busca ou entrega no endereço do cliente, a ZuxoIA controla motoristas e a capacidade de cada dia, e a IA já lembra o endereço cadastrado."],
   ["Clientes que voltam", "Acompanha clientes que não usam seus serviços há 30 dias ou mais e os convida a voltar, sem você precisar lembrar de cada um."],
   ["Dados separados e seguros", "Cada estabelecimento tem o seu espaço, isolado dos demais, com acesso por perfis para administrador, recepção e equipe."],
 ] as const;

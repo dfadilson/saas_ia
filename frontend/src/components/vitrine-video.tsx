@@ -19,7 +19,8 @@ export function VitrineVideo() {
     <section aria-labelledby="video-title" className="mx-auto max-w-4xl px-5 pb-20">
       <div className="text-center">
         <p className="text-xs font-bold uppercase tracking-[.2em] text-blue-700">Veja na prática</p>
-        <h2 id="video-title" className="mt-3 text-3xl font-semibold tracking-tight">Conheça a ZuxoIA em poucos minutos</h2>
+        <h2 id="video-title" className="mt-3 text-3xl font-semibold tracking-tight">Apresentando a plataforma ZuxoIA</h2>
+        <p className="mx-auto mt-4 max-w-2xl text-lg leading-8 text-slate-600">Atendimento inteligente no WhatsApp, agenda, entregas e equipe conectados em um só lugar, para pequenos e médios negócios.</p>
       </div>
       <div className="relative mt-8 aspect-video overflow-hidden rounded-3xl border border-slate-200 bg-slate-900 shadow-lg">
         {playing ? (
