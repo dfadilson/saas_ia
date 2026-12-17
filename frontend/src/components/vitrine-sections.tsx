@@ -13,7 +13,7 @@ const faq = [
   ["A IA marca horários sem eu saber?", "Não. A IA só confirma um agendamento depois que o cliente responde “sim” por escrito, e todo agendamento aparece na sua agenda."],
   ["E se o cliente quiser falar com uma pessoa?", "Sua equipe pode assumir a conversa a qualquer momento, e a IA também transfere o atendimento quando o assunto exige uma pessoa."],
   ["Os dados do meu negócio ficam seguros?", "Os dados de cada estabelecimento ficam separados dos demais, e o acesso ao painel é feito por perfis de usuário, cada um com as permissões que precisa."],
-  ["Como começo e quanto custa?", "Os 5 primeiros clientes ganham 2 meses grátis. Clique em “Quero ser cliente”, conte um pouco sobre o seu negócio e nossa equipe fala com você."],
+  ["Como começo e quanto custa?", "Os 5 primeiros clientes ganham 1 mês grátis. Clique em “Quero ser cliente”, conte um pouco sobre o seu negócio e nossa equipe fala com você."],
 ] as const;
 
 export function VitrineBenefits() {
