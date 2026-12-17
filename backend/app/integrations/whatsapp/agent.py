@@ -148,7 +148,7 @@ def _pickup_pricing(tenant: dict[str, Any], leg: str | None, service_price: Any)
 _TOOLS = [
     {"name": "list_services", "description": "Lista serviços ativos e preços deste estabelecimento", "parameters": {"type": "OBJECT", "properties": {}}},
     {"name": "quote_service", "description": "Consulta o preço e a duração reais do serviço para o pet e porte informados", "parameters": {"type": "OBJECT", "properties": {"service_name": {"type": "STRING"}, "pet_name": {"type": "STRING"}}, "required": ["service_name"]}},
-    {"name": "check_availability", "description": "Consulta horários disponíveis para serviço, pet e data", "parameters": {"type": "OBJECT", "properties": {"service_name": {"type": "STRING"}, "pet_name": {"type": "STRING"}, "date": {"type": "STRING", "description": "Data ISO YYYY-MM-DD"}, "pet_names": _PET_NAMES_PROPERTY, "requires_pickup": {"type": "BOOLEAN", "description": "true se o cliente quer leva e traz: só retorna horários com motorista livre"}, "pickup_leg": _LEG_PROPERTY}, "required": ["service_name", "date"]}},
+    {"name": "check_availability", "description": "Consulta horários disponíveis para serviço, pet e data", "parameters": {"type": "OBJECT", "properties": {"service_name": {"type": "STRING"}, "pet_name": {"type": "STRING"}, "date": {"type": "STRING", "description": "Data ISO YYYY-MM-DD"}, "pet_names": _PET_NAMES_PROPERTY, "after_time": {"type": "STRING", "description": "Somente com pet_names: mostrar opções a partir deste horário local HH:MM (ex.: o cliente pediu a tarde = 12:00; noite = 17:00)"}, "requires_pickup": {"type": "BOOLEAN", "description": "true se o cliente quer leva e traz: só retorna horários com motorista livre"}, "pickup_leg": _LEG_PROPERTY}, "required": ["service_name", "date"]}},
     {"name": "upsert_customer_and_pet", "description": "Atualiza o nome do tutor e vincula o pet ao tutor desta conversa (cadastra se ainda não existir)", "parameters": {"type": "OBJECT", "properties": {"full_name": {"type": "STRING", "description": "Nome do tutor, se o cliente informou"}, "pet_name": {"type": "STRING"}, "species": {"type": "STRING", "description": "DOG (cachorro) ou CAT (gato)"}, "breed": {"type": "STRING"}}, "required": []}},
     {"name": "create_appointment", "description": "Valida e apresenta proposta; a efetivação exige confirmação explícita em nova mensagem", "parameters": {"type": "OBJECT", "properties": {"service_name": {"type": "STRING"}, "pet_name": {"type": "STRING"}, "starts_at": {"type": "STRING", "description": "Horário ISO 8601 com fuso"}, "pet_names": _PET_NAMES_PROPERTY, "requires_pickup": {"type": "BOOLEAN"}, "pickup_leg": _LEG_PROPERTY, "pickup_address": {"type": "STRING"}, "notes": {"type": "STRING", "description": "Observações que o cliente mencionou para a equipe (ex.: pet bravo, precisa de focinheira, chora muito, alérgico, medo de secador). Resuma em uma frase curta; omita se nada foi dito"}}, "required": ["service_name", "starts_at"]}},
     {"name": "add_appointment_note", "description": "Anota uma observação da equipe em um agendamento JÁ EXISTENTE do cliente (comportamento do pet, cuidados, pedidos). Use sempre que o cliente mencionar algo assim depois de agendar", "parameters": {"type": "OBJECT", "properties": {"note": {"type": "STRING"}, "pet_name": {"type": "STRING"}, "date": {"type": "STRING", "description": "Data ISO YYYY-MM-DD do agendamento, se houver mais de um"}}, "required": ["note"]}},
@@ -162,7 +162,7 @@ _GROUP_RULE = (
     "(em check_availability e em create_appointment, no lugar de pet_name), nunca chame create_appointment uma vez por pet e peça uma única confirmação. "
     "O sistema monta as opções: pets no mesmo horário quando há atendentes livres e um depois do outro quando não há. "
     "Apresente cada opção dizendo o horário de cada pet e o total retornado. Se o resultado trouxer 'viagem_compartilhada' true, explique que os pets são buscados e entregues juntos em uma única viagem e que o leva e traz é cobrado uma vez ('preco_leva_e_traz'). Os pets de um mesmo pedido usam o mesmo serviço; "
-    "se o cliente quiser serviços diferentes para cada pet, faça um pedido por vez. Nunca invente horários: use somente as opções retornadas."
+    "se o cliente quiser serviços diferentes para cada pet, faça um pedido por vez. Nunca invente horários: use somente as opções retornadas. As opções são um resumo do dia (uma por hora, mais ou menos): nunca diga que não há horário em um período (manhã, tarde, noite) só porque não apareceu nas opções; quando o cliente pedir um período ou horário, consulte de novo com check_availability usando after_time (manhã = 08:00, tarde = 12:00, noite = 17:00) e só diga que não há se essa consulta voltar sem opções."
 )
 
 
@@ -664,7 +664,13 @@ class WhatsAppAgent:
         leg = normalize_leg(args.get("pickup_leg")) if wants_pickup else LEG_BOTH
         try:
             slots_for, accepts, plan_ok = self._group_planner(resolved, str(args["date"]), leg, wants_pickup)
-            options = plan_options([entry["quote"].duration_minutes for entry in entries], slots_for, accepts, plan_ok=plan_ok)
+            not_before = None
+            after = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", str(args.get("after_time") or "").strip())
+            if after:
+                zone_for_filter = _tenant_zoneinfo(tenant.get("timezone"))
+                day = datetime.fromisoformat(str(args["date"])).date()
+                not_before = datetime(day.year, day.month, day.day, int(after.group(1)), int(after.group(2)), tzinfo=zone_for_filter).astimezone(timezone.utc)
+            options = plan_options([entry["quote"].duration_minutes for entry in entries], slots_for, accepts, plan_ok=plan_ok, not_before=not_before)
         except Exception as exc:
             logger.warning("whatsapp_group_availability_failed error_type=%s detail=%s", type(exc).__name__, str(exc))
             return {"available": False, "reason": "Data inválida"}

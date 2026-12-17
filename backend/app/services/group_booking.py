@@ -5,11 +5,14 @@ the times: pets go at the same time when another attendant is free, otherwise on
 tenant's interval between clients already applied by `available_slots` (tentative bookings count as busy).
 Database constraints stay authoritative; this module only picks times that should pass them.
 """
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Callable
 
 MAX_PETS_PER_BOOKING = 4
 MAX_OPTIONS = 8
+# Options are spread over the day: starts closer than this to the previous option are skipped, so eight options reach the
+# afternoon instead of eight 15-minute steps of the morning.
+MIN_OPTION_GAP = timedelta(minutes=60)
 
 Slot = dict[str, Any]
 Tentative = tuple[str | None, str, str]
@@ -46,14 +49,21 @@ def plan_group(durations: list[int], start: datetime, slots_for: SlotsFor, accep
     return placed
 
 
-def plan_options(durations: list[int], slots_for: SlotsFor, accepts: Accepts | None = None, limit: int = MAX_OPTIONS, plan_ok: PlanOk | None = None) -> list[list[Slot]]:
-    """Up to `limit` complete plans, one per distinct start of the first pet, earliest first."""
+def plan_options(durations: list[int], slots_for: SlotsFor, accepts: Accepts | None = None, limit: int = MAX_OPTIONS, plan_ok: PlanOk | None = None, not_before: datetime | None = None, min_gap: timedelta = MIN_OPTION_GAP) -> list[list[Slot]]:
+    """Up to `limit` complete plans, earliest first and spread over the day (at least `min_gap` between the first pet's
+    starts). `not_before` drops starts earlier than that moment (the customer asked for the afternoon, say)."""
     first_starts = sorted({_parse(slot["starts_at"]) for slot in slots_for(durations[0], [])})
     options: list[list[Slot]] = []
+    last_kept: datetime | None = None
     for start in first_starts:
+        if not_before is not None and start < not_before:
+            continue
+        if last_kept is not None and start - last_kept < min_gap:
+            continue
         plan = plan_group(durations, start, slots_for, accepts, plan_ok)
         if plan is not None:
             options.append(plan)
+            last_kept = start
         if len(options) >= limit:
             break
     return options
