@@ -8,7 +8,7 @@ from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 
 from app.api.v1.schemas import PickupDeliveryCreate, TenantSettingsUpdate
-from app.integrations.whatsapp.agent import _TOOLS, _confirmation_text, _pickup_added_text, _pickup_pricing, _pickup_question_rule, _tools_for_tenant
+from app.integrations.whatsapp.agent import _TOOLS, address_problem, _confirmation_text, _pickup_added_text, _pickup_pricing, _pickup_question_rule, _tools_for_tenant
 from app.main import app
 from app.services.pickup_capacity import busy_stops, has_free_driver, normalize_leg, pickup_price_cents, stops_for
 from test_api_security import FakeRPC, FakeSupabase, TENANT_A, make_user, override_auth
@@ -131,6 +131,28 @@ def test_question_rule_covers_all_four_options_and_prices() -> None:
     for expected in ("DELIVERY_ONLY", "PICKUP_ONLY", "BOTH", "preco_leva_e_traz", "'total'", "incluído sem custo"):
         assert expected in rule
     assert "eu levo o pet e vocês trazem de volta" in rule
+
+
+def test_placeholder_addresses_are_rejected_even_when_long_enough() -> None:
+    for bad in ("endereço do cliente", "Endereco do Cliente", "mesmo endereço", "o mesmo de sempre", "endereço cadastrado", "Rua das Flores", "centro"):
+        assert address_problem(bad) is not None, bad
+
+
+def test_real_addresses_are_accepted() -> None:
+    for good in ("Rua Sintética, 123", "Av. Brasil 45 apto 12, Centro", "Rua das Flores s/n, Jardim", "Rua A sem número, Vila B"):
+        assert address_problem(good) is None, good
+
+
+def test_registered_address_is_always_accepted_when_repeated_exactly() -> None:
+    assert address_problem("Rua Sintética, 123", "rua sintetica,   123") is None
+    # A different, invalid text is still rejected even when the customer has a registered address.
+    assert address_problem("endereço do cliente", "Rua Sintética, 123") is not None
+
+
+def test_question_rule_tells_the_ai_to_ask_or_show_the_address() -> None:
+    rule = _pickup_question_rule({"vertical_type": "PETSHOP", "enabled_modules": {"pets": True, "pickup_delivery": True}})
+    assert "estiver vazio, peça o endereço completo" in rule
+    assert "Nunca escreva 'endereço do cliente'" in rule
 
 
 TENANT = UUID("a1000000-0000-4000-8000-000000000001")
