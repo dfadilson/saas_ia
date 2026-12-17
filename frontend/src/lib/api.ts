@@ -56,9 +56,14 @@ export type ChatMessage = { id: string; direction: "INBOUND" | "OUTBOUND"; sende
 export type KnowledgeEntry = { id: string; tenant_id: string; category: string; question_or_topic: string; answer_or_rule: string; status: "DRAFT" | "APPROVED" | "ARCHIVED"; approved_by: string | null; approved_at: string | null; created_at: string };
 export type ReengagementItem = { customer_id: string; customer_name: string; phone_e164: string; pet_id: string | null; pet_name: string | null; last_service_at: string; days_since: number; suggested_message: string };
 export type SupportTicket = { id: string; tenant_id: string; tenant_name?: string; created_by_email: string | null; title: string; description: string; status: "OPEN" | "IN_PROGRESS" | "RESOLVED"; created_at: string; updated_at: string };
-export type PickupDelivery = { id: string; tenant_id: string; appointment_id: string; driver_user_id: string | null; address_line: string; planned_pickup_at: string; planned_delivery_at: string; status: string; notes: string | null; created_at: string };
+export type PickupLeg = "BOTH" | "PICKUP_ONLY" | "DELIVERY_ONLY";
+export type PickupDelivery = { id: string; tenant_id: string; appointment_id: string; driver_user_id: string | null; address_line: string; planned_pickup_at: string; planned_delivery_at: string; status: string; notes: string | null; created_at: string; leg?: PickupLeg };
 export type Professional = { id: string; tenant_id: string; user_id: string | null; display_name: string; is_active: boolean };
-export type TenantSettings = { ai_auto_resume_minutes: number | null; appointment_buffer_minutes: number; last_booking_lead_minutes: number };
+export type TenantSettings = {
+  ai_auto_resume_minutes: number | null; appointment_buffer_minutes: number; last_booking_lead_minutes: number;
+  // Leva e traz prices in cents; null means no charge.
+  pickup_price_cents: number | null; delivery_price_cents: number | null; pickup_delivery_price_cents: number | null;
+};
 export type BusinessHoursDay = { weekday: number; opens_at: string | null; closes_at: string | null; is_closed: boolean };
 export type Availability = { professional_id: string | null; starts_at: string; ends_at: string };
 

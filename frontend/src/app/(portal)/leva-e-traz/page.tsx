@@ -20,6 +20,21 @@ const nextStatus: Record<string, { value: string; label: string }> = {
   AT_SHOP: { value: "EN_ROUTE_DELIVERY", label: "Voltando" },
   EN_ROUTE_DELIVERY: { value: "DELIVERED", label: "Corrida concluída (ida e volta)" },
 };
+// One-way legs skip the half the shop does not run (same steps the backend allows for drivers).
+const nextStatusPickupOnly: Record<string, { value: string; label: string }> = {
+  ...nextStatus,
+  AT_SHOP: { value: "DELIVERED", label: "Pet retirado pelo cliente" },
+};
+const nextStatusDeliveryOnly: Record<string, { value: string; label: string }> = {
+  SCHEDULED: { value: "AT_SHOP", label: "Pet recebido no estabelecimento" },
+  AT_SHOP: { value: "EN_ROUTE_DELIVERY", label: "Iniciar entrega" },
+  EN_ROUTE_DELIVERY: { value: "DELIVERED", label: "Entrega concluída" },
+};
+const legLabels: Record<string, string> = { PICKUP_ONLY: "Só busca", DELIVERY_ONLY: "Só entrega" };
+function nextStatusFor(pickup: PickupDelivery): { value: string; label: string } | undefined {
+  const table = pickup.leg === "PICKUP_ONLY" ? nextStatusPickupOnly : pickup.leg === "DELIVERY_ONLY" ? nextStatusDeliveryOnly : nextStatus;
+  return table[pickup.status];
+}
 const field = "rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs outline-none transition focus:border-blue-700 disabled:opacity-60";
 
 export default function PickupAgendaPage() {
@@ -75,10 +90,10 @@ export default function PickupAgendaPage() {
     const result: Stop[] = [];
     for (const pickup of rows) {
       if (pickup.status === "CANCELED") continue;
-      const candidates: Stop[] = [
-        { key: `${pickup.id}:busca`, kind: "BUSCA", at: pickup.planned_pickup_at, pickup, done: BUSCA_DONE.has(pickup.status) },
-        { key: `${pickup.id}:entrega`, kind: "ENTREGA", at: pickup.planned_delivery_at, pickup, done: pickup.status === "DELIVERED" },
-      ];
+      // Only the stops the shop actually runs: both for the round trip, one for a one-way leg.
+      const candidates: Stop[] = [];
+      if (pickup.leg !== "DELIVERY_ONLY") candidates.push({ key: `${pickup.id}:busca`, kind: "BUSCA", at: pickup.planned_pickup_at, pickup, done: BUSCA_DONE.has(pickup.status) });
+      if (pickup.leg !== "PICKUP_ONLY") candidates.push({ key: `${pickup.id}:entrega`, kind: "ENTREGA", at: pickup.planned_delivery_at, pickup, done: pickup.status === "DELIVERED" });
       for (const stop of candidates) if (localDateInputValue(new Date(stop.at), zone) === date) result.push(stop);
     }
     return result.sort((left, right) => left.at.localeCompare(right.at));
@@ -164,13 +179,13 @@ export default function PickupAgendaPage() {
             const appointment = appointments[stop.pickup.appointment_id];
             const customer = appointment ? customers[appointment.customer_id] : undefined;
             const pet = appointment?.pet_id ? pets[appointment.pet_id] : undefined;
-            const next = nextStatus[stop.pickup.status];
+            const next = nextStatusFor(stop.pickup);
             const isMine = canManage || (tenant.role === "DRIVER");
             return <li key={stop.key} className={`flex flex-col gap-3 border-b border-slate-100 py-3 last:border-b-0 lg:flex-row lg:flex-wrap lg:items-center ${stop.done ? "opacity-60" : ""}`}>
               <div className="w-20 shrink-0 text-sm font-bold text-slate-900">{formatTime(stop.at, tenant.timezone)}</div>
               <span className={`w-fit shrink-0 rounded-full px-2.5 py-1 text-[10px] font-semibold ${stop.kind === "BUSCA" ? "bg-blue-50 text-blue-800" : "bg-amber-50 text-amber-900"}`}>{stop.kind === "BUSCA" ? "Busca" : "Entrega"}</span>
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-semibold text-slate-900">{pet?.name ?? "Pet"}{customer ? ` · ${customer.full_name}` : ""}</p>
+                <p className="text-sm font-semibold text-slate-900">{pet?.name ?? "Pet"}{customer ? ` · ${customer.full_name}` : ""}{stop.pickup.leg && legLabels[stop.pickup.leg] ? ` · ${legLabels[stop.pickup.leg]}` : ""}</p>
                 <p className="truncate text-xs text-slate-500">{stop.pickup.address_line}</p>
                 {stop.pickup.notes && <p className="truncate text-[11px] text-amber-900">📝 {stop.pickup.notes}</p>}
               </div>

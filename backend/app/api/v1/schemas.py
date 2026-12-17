@@ -14,6 +14,10 @@ class TenantSettingsUpdate(StrictModel):
     ai_auto_resume_minutes: int | None = None
     appointment_buffer_minutes: int | None = Field(default=None, ge=0, le=120)
     last_booking_lead_minutes: int | None = None
+    # Leva e traz prices in cents; null clears the price (no charge).
+    pickup_price_cents: int | None = Field(default=None, ge=0, le=100000000)
+    delivery_price_cents: int | None = Field(default=None, ge=0, le=100000000)
+    pickup_delivery_price_cents: int | None = Field(default=None, ge=0, le=100000000)
 
     @model_validator(mode="after")
     def validate_settings(self) -> "TenantSettingsUpdate":
@@ -370,6 +374,8 @@ class AvailabilityRead(BaseModel):
 class PickupDeliveryCreate(StrictModel):
     address_line: str = Field(min_length=5, max_length=500)
     notes: str | None = Field(default=None, max_length=1000)
+    # BOTH = busca e entrega; PICKUP_ONLY = só busca; DELIVERY_ONLY = só entrega.
+    leg: Literal["BOTH", "PICKUP_ONLY", "DELIVERY_ONLY"] = "BOTH"
 
 
 class AppointmentOperationalCreate(AppointmentCreate):

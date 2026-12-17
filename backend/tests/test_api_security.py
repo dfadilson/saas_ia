@@ -148,7 +148,7 @@ class FakeRPC:
         self.client, self.name, self.arguments = client, name, arguments
 
     def execute(self) -> SimpleNamespace:
-        assert self.name == "create_appointment_if_available"
+        assert self.name in {"create_appointment_if_available", "create_appointment_with_pickup_leg"}
         appointment = {
             "id": str(uuid4()),
             "tenant_id": self.arguments["p_tenant_id"],
@@ -172,6 +172,7 @@ class FakeRPC:
                 "address_line": self.arguments["p_pickup_address"],
                 "notes": self.arguments["p_pickup_notes"],
                 "status": "SCHEDULED",
+                "leg": self.arguments.get("p_pickup_leg", "BOTH"),
             }
             self.client.rows["pickup_deliveries"].append(delivery)
             self.client.inserted.append(("pickup_deliveries", delivery))

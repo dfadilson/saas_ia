@@ -14,6 +14,13 @@ from app.security.auth import AuthenticatedUser, TenantContext, get_authenticate
 router = APIRouter(prefix="/tenants/{tenant_id}")
 PICKUP_STATUSES = {"SCHEDULED", "EN_ROUTE_PICKUP", "PICKED_UP", "AT_SHOP", "EN_ROUTE_DELIVERY", "DELIVERED", "CANCELED"}
 
+# Status steps a driver may take, by leg: the round trip walks every step; a one-way leg skips the half the shop does not run.
+_DRIVER_TRANSITIONS: dict[str, dict[str, set[str]]] = {
+    "BOTH": {"SCHEDULED": {"EN_ROUTE_PICKUP", "CANCELED"}, "EN_ROUTE_PICKUP": {"PICKED_UP"}, "PICKED_UP": {"AT_SHOP"}, "AT_SHOP": {"EN_ROUTE_DELIVERY"}, "EN_ROUTE_DELIVERY": {"DELIVERED"}},
+    "PICKUP_ONLY": {"SCHEDULED": {"EN_ROUTE_PICKUP", "CANCELED"}, "EN_ROUTE_PICKUP": {"PICKED_UP"}, "PICKED_UP": {"AT_SHOP"}, "AT_SHOP": {"DELIVERED"}},
+    "DELIVERY_ONLY": {"SCHEDULED": {"AT_SHOP", "CANCELED"}, "AT_SHOP": {"EN_ROUTE_DELIVERY"}, "EN_ROUTE_DELIVERY": {"DELIVERED"}},
+}
+
 
 def _scope_pickup_query(query: Any, role: str, user_id: UUID) -> Any:
     return query.eq("driver_user_id", str(user_id)) if role == "DRIVER" else query
@@ -29,7 +36,7 @@ def list_pickups(
 ) -> list[dict[str, Any]]:
     if context.role not in {"TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "DRIVER"}:
         raise HTTPException(status_code=403, detail="Insufficient role")
-    q = client.table("pickup_deliveries").select("id,tenant_id,appointment_id,driver_user_id,address_line,planned_pickup_at,planned_delivery_at,status,notes,created_at").eq("tenant_id", str(context.tenant_id))
+    q = client.table("pickup_deliveries").select("id,tenant_id,appointment_id,driver_user_id,address_line,planned_pickup_at,planned_delivery_at,status,notes,created_at,leg").eq("tenant_id", str(context.tenant_id))
     q = _scope_pickup_query(q, context.role, user.sub)
     if status_filter:
         if status_filter not in PICKUP_STATUSES:
@@ -57,11 +64,11 @@ async def update_pickup(
             raise HTTPException(status_code=403, detail="Drivers may only update pickup status")
         if payload.status not in PICKUP_STATUSES:
             raise HTTPException(status_code=422, detail="Invalid pickup status")
-        q = client.table("pickup_deliveries").select("id,driver_user_id,status").eq("tenant_id", str(context.tenant_id)).eq("id", str(delivery_id)).eq("driver_user_id", str(user.sub)).limit(1)
+        q = client.table("pickup_deliveries").select("id,driver_user_id,status,leg").eq("tenant_id", str(context.tenant_id)).eq("id", str(delivery_id)).eq("driver_user_id", str(user.sub)).limit(1)
         current = execute_query(q, operation="get_assigned_pickup")
         if not current:
             raise HTTPException(status_code=403, detail="Delivery is not assigned to this driver")
-        allowed = {"SCHEDULED": {"EN_ROUTE_PICKUP", "CANCELED"}, "EN_ROUTE_PICKUP": {"PICKED_UP"}, "PICKED_UP": {"AT_SHOP"}, "AT_SHOP": {"EN_ROUTE_DELIVERY"}, "EN_ROUTE_DELIVERY": {"DELIVERED"}}
+        allowed = _DRIVER_TRANSITIONS.get(str(current[0].get("leg") or "BOTH"), _DRIVER_TRANSITIONS["BOTH"])
         if payload.status not in allowed.get(current[0]["status"], set()):
             raise HTTPException(status_code=422, detail="Invalid delivery status transition")
     elif payload.status is not None and payload.status not in PICKUP_STATUSES:

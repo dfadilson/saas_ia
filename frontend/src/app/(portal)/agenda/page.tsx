@@ -411,6 +411,7 @@ function AppointmentDialog({
   const [slotIndex, setSlotIndex] = useState("");
   const [requiresPickup, setRequiresPickup] = useState(false);
   const [pickupAddress, setPickupAddress] = useState("");
+  const [pickupLeg, setPickupLeg] = useState<"BOTH" | "PICKUP_ONLY" | "DELIVERY_ONLY">("BOTH");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -470,7 +471,7 @@ function AppointmentDialog({
         starts_at: selected.starts_at,
         ends_at: selected.ends_at,
         requires_pickup: requiresPickup,
-        pickup: requiresPickup ? { address_line: pickupAddress } : null,
+        pickup: requiresPickup ? { address_line: pickupAddress, leg: pickupLeg } : null,
       });
       onCreated();
     } catch (cause) {
@@ -625,7 +626,17 @@ function AppointmentDialog({
               </label>
               {requiresPickup && (
                 <label className="mt-3 block text-xs font-semibold text-slate-700">
-                  Endereço para coleta
+                  Tipo de leva e traz
+                  <select className={inputClass} value={pickupLeg} onChange={(event) => setPickupLeg(event.target.value as "BOTH" | "PICKUP_ONLY" | "DELIVERY_ONLY")}>
+                    <option value="BOTH">Busca e entrega</option>
+                    <option value="PICKUP_ONLY">Só busca (o cliente retira o pet)</option>
+                    <option value="DELIVERY_ONLY">Só entrega (o cliente traz o pet)</option>
+                  </select>
+                </label>
+              )}
+              {requiresPickup && (
+                <label className="mt-3 block text-xs font-semibold text-slate-700">
+                  Endereço para coleta ou entrega
                   <input
                     required
                     minLength={5}

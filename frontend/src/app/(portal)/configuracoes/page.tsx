@@ -157,6 +157,7 @@ export default function SettingsPage() {
           )}
         </Panel>
         <AssistantSettingsPanel />
+        <PickupPricePanel />
         <BusinessHoursPanel />
         <WhatsAppConnectionPanel />
       </div>
@@ -230,6 +231,89 @@ function AssistantSettingsPanel() {
           <span className="mt-1 block text-[11px] font-normal leading-5 text-slate-500">Tempo reservado após cada atendimento para atrasos. Ex.: cliente das 14h às 15h com 10 minutos libera o próximo às 15h10.</span>
         </label>
         <button disabled={!loaded || busy} className="rounded-xl bg-blue-800 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50">{busy ? "Salvando..." : "Salvar configurações"}</button>
+        {feedback && <p role={feedback.kind === "error" ? "alert" : "status"} className={`rounded-lg p-3 text-sm ${feedback.kind === "error" ? "bg-rose-50 text-rose-800" : "bg-blue-50 text-blue-800"}`}>{feedback.text}</p>}
+      </form>
+    </Panel>
+  );
+}
+
+function centsToField(cents: number | null | undefined): string {
+  return cents ? (cents / 100).toFixed(2).replace(".", ",") : "";
+}
+
+// Empty means no charge (null); otherwise a positive or zero amount in reais with up to two decimals.
+function fieldToCents(value: string): number | null | "invalid" {
+  const text = value.trim().replace("R$", "").trim().replace(/\./g, "").replace(",", ".");
+  if (!text) return null;
+  if (!/^\d+(\.\d{1,2})?$/.test(text)) return "invalid";
+  const cents = Math.round(Number(text) * 100);
+  return cents <= 100000000 ? cents : "invalid";
+}
+
+function PickupPricePanel() {
+  const { tenant } = usePortal();
+  const canManage = tenant ? ["TENANT_ADMIN", "MANAGER"].includes(tenant.role) : false;
+  const available = Boolean(tenant && tenant.vertical_type === "PETSHOP" && tenant.enabled_modules.pickup_delivery === true);
+  const [pickupOnly, setPickupOnly] = useState("");
+  const [deliveryOnly, setDeliveryOnly] = useState("");
+  const [both, setBoth] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: "saved" | "error"; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!tenant || !canManage || !available) return;
+    let active = true;
+    api.tenantSettings(tenant.tenant_id).then((settings) => {
+      if (!active) return;
+      setPickupOnly(centsToField(settings.pickup_price_cents));
+      setDeliveryOnly(centsToField(settings.delivery_price_cents));
+      setBoth(centsToField(settings.pickup_delivery_price_cents));
+      setLoaded(true);
+    }).catch((cause: unknown) => {
+      if (active) setFeedback({ kind: "error", text: cause instanceof Error ? cause.message : "Não foi possível carregar os preços." });
+    });
+    return () => { active = false; };
+  }, [tenant, canManage, available]);
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!tenant || !canManage) return;
+    const values = [fieldToCents(pickupOnly), fieldToCents(deliveryOnly), fieldToCents(both)];
+    if (values.includes("invalid")) {
+      setFeedback({ kind: "error", text: "Use valores em reais, como 15 ou 15,50. Deixe vazio para não cobrar." });
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await api.updateTenantSettings(tenant.tenant_id, { pickup_price_cents: values[0] as number | null, delivery_price_cents: values[1] as number | null, pickup_delivery_price_cents: values[2] as number | null });
+      setFeedback({ kind: "saved", text: "Preços do leva e traz salvos. A IA já soma esses valores ao serviço." });
+    } catch (cause) {
+      setFeedback({ kind: "error", text: cause instanceof Error ? cause.message : "Não foi possível salvar." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!tenant || !canManage || !available) return null;
+  const field = "mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-sm outline-none focus:border-blue-700 disabled:opacity-60";
+  return (
+    <Panel title="Preços do leva e traz" subtitle="Valor cobrado por tipo de transporte, somado ao serviço pela IA">
+      <form onSubmit={save} className="space-y-4">
+        <label className="block text-xs font-semibold">Só busca (R$)
+          <input inputMode="decimal" placeholder="Sem custo" disabled={!loaded || busy} className={field} value={pickupOnly} onChange={(event) => { setPickupOnly(event.target.value); setFeedback(null); }} />
+          <span className="mt-1 block text-[11px] font-normal leading-5 text-slate-500">Buscamos o pet em casa e o cliente retira no estabelecimento.</span>
+        </label>
+        <label className="block text-xs font-semibold">Só entrega (R$)
+          <input inputMode="decimal" placeholder="Sem custo" disabled={!loaded || busy} className={field} value={deliveryOnly} onChange={(event) => { setDeliveryOnly(event.target.value); setFeedback(null); }} />
+          <span className="mt-1 block text-[11px] font-normal leading-5 text-slate-500">O cliente traz o pet e entregamos em casa depois do serviço.</span>
+        </label>
+        <label className="block text-xs font-semibold">Busca e entrega (R$)
+          <input inputMode="decimal" placeholder="Sem custo" disabled={!loaded || busy} className={field} value={both} onChange={(event) => { setBoth(event.target.value); setFeedback(null); }} />
+          <span className="mt-1 block text-[11px] font-normal leading-5 text-slate-500">Buscamos e entregamos. Pode ser diferente da soma dos dois valores acima (ex.: desconto). Campo vazio ou zero significa sem custo.</span>
+        </label>
+        <button disabled={!loaded || busy} className="rounded-xl bg-blue-800 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50">{busy ? "Salvando..." : "Salvar preços"}</button>
         {feedback && <p role={feedback.kind === "error" ? "alert" : "status"} className={`rounded-lg p-3 text-sm ${feedback.kind === "error" ? "bg-rose-50 text-rose-800" : "bg-blue-50 text-blue-800"}`}>{feedback.text}</p>}
       </form>
     </Panel>

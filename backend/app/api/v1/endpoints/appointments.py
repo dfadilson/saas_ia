@@ -95,7 +95,12 @@ async def create_appointment(
             "p_pickup_address": payload.pickup.address_line if payload.pickup else None,
             "p_pickup_notes": payload.pickup.notes if payload.pickup else None,
         }
-        result = execute_query(client.rpc("create_appointment_if_available", rpc_args), operation="create_appointment")
+        rpc_name = "create_appointment_if_available"
+        if payload.requires_pickup and payload.pickup is not None:
+            # The leg (busca, entrega ou ambos) is applied by the wrapper; the booking validations are the same function.
+            rpc_name = "create_appointment_with_pickup_leg"
+            rpc_args["p_pickup_leg"] = payload.pickup.leg
+        result = execute_query(client.rpc(rpc_name, rpc_args), operation="create_appointment")
         created = result[0]
         await record_audit_log(tenant_id=context.tenant_id, actor_user_id=user.sub, action="appointment.create", resource_type="appointment", resource_id=UUID(created["id"]), metadata={"requires_pickup": payload.requires_pickup})
         return created
@@ -204,7 +209,10 @@ async def update_appointment(
             if row.get("requires_pickup"):
                 from app.services.pickup_capacity import count_drivers, has_free_driver, load_busy_stops
                 service_db = get_service_supabase_client()
-                if not has_free_driver(count_drivers(service_db, context.tenant_id), load_busy_stops(service_db, context.tenant_id, new_start, str(appointment_id)), new_start, new_end):
+                from app.services.pickup_capacity import normalize_leg
+                leg_rows = execute_query(service_db.table("pickup_deliveries").select("leg").eq("tenant_id", str(context.tenant_id)).eq("appointment_id", str(appointment_id)).limit(1), operation="get_pickup_leg_for_reschedule")
+                leg = normalize_leg(leg_rows[0].get("leg") if leg_rows else None)
+                if not has_free_driver(count_drivers(service_db, context.tenant_id), load_busy_stops(service_db, context.tenant_id, new_start, str(appointment_id)), new_start, new_end, leg):
                     raise HTTPException(status_code=409, detail="No driver is free for pickup at this time")
             changes.update({"starts_at": new_start.isoformat(), "ends_at": new_end.isoformat(), "professional_id": matching[0]["professional_id"]})
     elif payload.professional_id is not None:

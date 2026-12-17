@@ -5,6 +5,7 @@ import logging
 import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -14,6 +15,7 @@ from app.core.database import execute_query
 from app.services.ai_usage import UsageTally, error_code_of, record_ai_usage
 from app.services.breed_match import match_breed
 from app.services.pet_names import normalize_species, pick_pet
+from app.services.pickup_capacity import LEG_BOTH, PRICE_COLUMNS, normalize_leg, pickup_price_cents
 
 _WEEKDAYS = ("segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo")
 _BUILDING = re.compile(r"\b(apart\w*|apto|ap|condominio|edificio|ed|residencial|torre|bloco|bl)\b")
@@ -95,16 +97,49 @@ def _existing_appointment(db: Any, tenant_id: UUID, customer_id: Any, service_id
     return rows[0] if rows else None
 
 
+_LEG_PROPERTY = {"type": "STRING", "enum": ["BOTH", "PICKUP_ONLY", "DELIVERY_ONLY"], "description": "Tipo de leva e traz: BOTH = buscamos e entregamos o pet (padrão); PICKUP_ONLY = só buscamos (o cliente retira o pet no estabelecimento depois); DELIVERY_ONLY = o cliente traz o pet e nós entregamos depois do serviço. Use junto com requires_pickup=true"}
+_PRICE_SELECT = ",".join(PRICE_COLUMNS)
+
+
+def _money(cents: int) -> str:
+    return f"{Decimal(cents) / 100:.2f}"
+
+
+def _pickup_pricing(tenant: dict[str, Any], leg: str | None, service_price: Any) -> dict[str, Any]:
+    """Transport price for the chosen leg and the final total (service + transport); no leg means no transport."""
+    cents = pickup_price_cents(tenant, leg) if leg else 0
+    total = Decimal(str(service_price if service_price is not None else 0)) + Decimal(cents) / 100
+    return {"preco_leva_e_traz": _money(cents) if leg else None, "total": f"{total:.2f}"}
+
+
 _TOOLS = [
     {"name": "list_services", "description": "Lista serviços ativos e preços deste estabelecimento", "parameters": {"type": "OBJECT", "properties": {}}},
     {"name": "quote_service", "description": "Consulta o preço e a duração reais do serviço para o pet e porte informados", "parameters": {"type": "OBJECT", "properties": {"service_name": {"type": "STRING"}, "pet_name": {"type": "STRING"}}, "required": ["service_name"]}},
-    {"name": "check_availability", "description": "Consulta horários disponíveis para serviço, pet e data", "parameters": {"type": "OBJECT", "properties": {"service_name": {"type": "STRING"}, "pet_name": {"type": "STRING"}, "date": {"type": "STRING", "description": "Data ISO YYYY-MM-DD"}, "requires_pickup": {"type": "BOOLEAN", "description": "true se o cliente quer leva e traz: só retorna horários com motorista livre"}}, "required": ["service_name", "date"]}},
+    {"name": "check_availability", "description": "Consulta horários disponíveis para serviço, pet e data", "parameters": {"type": "OBJECT", "properties": {"service_name": {"type": "STRING"}, "pet_name": {"type": "STRING"}, "date": {"type": "STRING", "description": "Data ISO YYYY-MM-DD"}, "requires_pickup": {"type": "BOOLEAN", "description": "true se o cliente quer leva e traz: só retorna horários com motorista livre"}, "pickup_leg": _LEG_PROPERTY}, "required": ["service_name", "date"]}},
     {"name": "upsert_customer_and_pet", "description": "Atualiza o nome do tutor e vincula o pet ao tutor desta conversa (cadastra se ainda não existir)", "parameters": {"type": "OBJECT", "properties": {"full_name": {"type": "STRING", "description": "Nome do tutor, se o cliente informou"}, "pet_name": {"type": "STRING"}, "species": {"type": "STRING", "description": "DOG (cachorro) ou CAT (gato)"}, "breed": {"type": "STRING"}}, "required": []}},
-    {"name": "create_appointment", "description": "Valida e apresenta proposta; a efetivação exige confirmação explícita em nova mensagem", "parameters": {"type": "OBJECT", "properties": {"service_name": {"type": "STRING"}, "pet_name": {"type": "STRING"}, "starts_at": {"type": "STRING", "description": "Horário ISO 8601 com fuso"}, "requires_pickup": {"type": "BOOLEAN"}, "pickup_address": {"type": "STRING"}, "notes": {"type": "STRING", "description": "Observações que o cliente mencionou para a equipe (ex.: pet bravo, precisa de focinheira, chora muito, alérgico, medo de secador). Resuma em uma frase curta; omita se nada foi dito"}}, "required": ["service_name", "starts_at"]}},
+    {"name": "create_appointment", "description": "Valida e apresenta proposta; a efetivação exige confirmação explícita em nova mensagem", "parameters": {"type": "OBJECT", "properties": {"service_name": {"type": "STRING"}, "pet_name": {"type": "STRING"}, "starts_at": {"type": "STRING", "description": "Horário ISO 8601 com fuso"}, "requires_pickup": {"type": "BOOLEAN"}, "pickup_leg": _LEG_PROPERTY, "pickup_address": {"type": "STRING"}, "notes": {"type": "STRING", "description": "Observações que o cliente mencionou para a equipe (ex.: pet bravo, precisa de focinheira, chora muito, alérgico, medo de secador). Resuma em uma frase curta; omita se nada foi dito"}}, "required": ["service_name", "starts_at"]}},
     {"name": "add_appointment_note", "description": "Anota uma observação da equipe em um agendamento JÁ EXISTENTE do cliente (comportamento do pet, cuidados, pedidos). Use sempre que o cliente mencionar algo assim depois de agendar", "parameters": {"type": "OBJECT", "properties": {"note": {"type": "STRING"}, "pet_name": {"type": "STRING"}, "date": {"type": "STRING", "description": "Data ISO YYYY-MM-DD do agendamento, se houver mais de um"}}, "required": ["note"]}},
-    {"name": "add_pickup_to_appointment", "description": "Inclui leva e traz em um agendamento JÁ EXISTENTE do cliente (nunca crie outro agendamento para isso). A efetivação exige confirmação em nova mensagem", "parameters": {"type": "OBJECT", "properties": {"pet_name": {"type": "STRING"}, "date": {"type": "STRING", "description": "Data ISO YYYY-MM-DD do agendamento, se houver mais de um"}, "pickup_address": {"type": "STRING"}}, "required": ["pickup_address"]}},
+    {"name": "add_pickup_to_appointment", "description": "Inclui leva e traz em um agendamento JÁ EXISTENTE do cliente (nunca crie outro agendamento para isso). A efetivação exige confirmação em nova mensagem", "parameters": {"type": "OBJECT", "properties": {"pet_name": {"type": "STRING"}, "date": {"type": "STRING", "description": "Data ISO YYYY-MM-DD do agendamento, se houver mais de um"}, "pickup_address": {"type": "STRING"}, "pickup_leg": _LEG_PROPERTY}, "required": ["pickup_address"]}},
     {"name": "request_human_handoff", "description": "Solicita atendimento humano quando solicitado ou necessário", "parameters": {"type": "OBJECT", "properties": {"reason": {"type": "STRING"}}, "required": ["reason"]}},
 ]
+
+
+def _pickup_question_rule(context: dict[str, Any]) -> str:
+    """Instruction that makes the AI ask 'bring the pet or pickup?' before checking times; empty when the tenant has no pickup module."""
+    if context.get("enabled_modules", {}).get("pickup_delivery") is not True:
+        return ""
+    return (
+        "Pergunta obrigatória sobre leva e traz: sempre que o cliente quiser marcar um serviço, ANTES de consultar horários com check_availability, "
+        "pergunte como o pet vai ser transportado: (1) o cliente traz e busca o pet; (2) nós buscamos e entregamos; (3) só buscamos, e o cliente retira o pet depois no estabelecimento; "
+        "(4) o cliente traz o pet e nós entregamos depois. Apresente de forma natural e curta. "
+        "Só pule a pergunta se o cliente já disse com clareza o que quer; nunca assuma a resposta. "
+        "Interprete assim: 'eu levo o pet e vocês trazem de volta' = opção 4 (pickup_leg=DELIVERY_ONLY); 'vocês buscam e eu pego/retiro' = opção 3 (pickup_leg=PICKUP_ONLY); "
+        "'vocês buscam e trazem' ou 'leva e traz' = opção 2 (pickup_leg=BOTH). "
+        "Na opção 1 use requires_pickup=false e não peça endereço. "
+        "Nas opções 2, 3 e 4 use requires_pickup=true com o pickup_leg correspondente na consulta de horários e na proposta, e siga as regras de endereço acima (o endereço é de onde o pet é buscado ou para onde é entregue). "
+        "O valor do leva e traz chega em 'preco_leva_e_traz' (check_availability e create_appointment) e o valor final em 'total' (create_appointment): "
+        "some ao serviço, informe o valor do transporte separado do serviço e o total ao pedir a confirmação. Se o valor for 0, diga que o leva e traz está incluído sem custo. Nunca invente valores."
+    )
 
 
 def _tools_for_tenant(context: dict[str, Any]) -> list[dict[str, Any]]:
@@ -113,6 +148,7 @@ def _tools_for_tenant(context: dict[str, Any]) -> list[dict[str, Any]]:
         tools = [tool for tool in tools if tool["name"] != "add_pickup_to_appointment"]
         for tool in tools:
             tool.get("parameters", {}).get("properties", {}).pop("requires_pickup", None)
+            tool.get("parameters", {}).get("properties", {}).pop("pickup_leg", None)
     uses_pets = context.get("vertical_type") == "PETSHOP" and context.get("enabled_modules", {}).get("pets") is True
     if not uses_pets:
         for tool in tools:
@@ -184,6 +220,7 @@ class WhatsAppAgent:
             "Use exclusivamente informações retornadas pelas ferramentas e dados aprovados do tenant. Nunca invente preços, horários, disponibilidade ou políticas.",
             "Só informe preço ou duração depois de consultar quote_service para o pet em questão. Se o resultado disser que o serviço não se aplica à raça ou está indisponível, diga isso com clareza e sugira outro serviço; nunca estime um valor. Formate para WhatsApp: use apenas um asterisco para negrito (*texto*) e nunca dois (**texto**).",
             "Leva e traz (quando disponível): a busca ocorre 20 minutos antes e a entrega 20 minutos depois do serviço, e o cliente pode preferir trazer e buscar o pet. Ofereça horários com leva e traz somente os retornados por check_availability com requires_pickup=true. Se o cliente já tem um agendamento e quer incluir leva e traz, use add_pickup_to_appointment; nunca crie um segundo agendamento do mesmo serviço para isso. Ao pedir o endereço, se for apartamento ou condomínio, pergunte o bloco, o número do apartamento e se há complemento (ponto de referência, portaria). Se 'customer.address_line' do contexto tiver um endereço cadastrado, não peça o endereço do zero: mostre-o e pergunte se a busca continua sendo nesse mesmo endereço; se o cliente confirmar, use exatamente esse texto em pickup_address; se informar outro, use o novo (com bloco e apartamento quando for prédio). O endereço usado fica salvo no cadastro quando o agendamento é confirmado.",
+            *((_pickup_question_rule(context),) if _pickup_question_rule(context) else ()),
             "Sempre que o cliente mencionar algo que a equipe precisa saber (pet bravo, precisa de focinheira, chora muito, tem medo, alergia, pedido especial), registre em 'notes' ao chamar create_appointment ou, se o agendamento já existe, com add_appointment_note. Escreva em uma frase curta e neutra, sem inventar nada que o cliente não disse.",
             "Horário de funcionamento: use 'horario_funcionamento' do contexto para responder quando o estabelecimento abre, fecha ou não funciona. Nunca ofereça nem confirme horário fora dele ou em dia fechado. 'last_booking_lead_minutes' (se maior que 0) é quanto tempo antes do fechamento ocorre o último agendamento do dia; a ferramenta check_availability já aplica essa regra, então ofereça somente os horários que ela retornar e, se o cliente pedir um horário mais tarde, explique que o último atendimento do dia começa nesse limite.",
             "Nunca pergunte ao cliente qual profissional ou atendente ele prefere: o sistema consulta a agenda de todos e escolhe quem está livre. Só diga que não há horário quando check_availability não retornar nenhum horário livre. Existe um intervalo entre clientes configurado pelo estabelecimento; ele já está descontado dos horários retornados.",
@@ -364,7 +401,7 @@ class WhatsAppAgent:
             return {"available": False, "reason": "Serviço não encontrado"}
         from app.security.auth import TenantContext
         from app.services.scheduling import available_slots
-        tenant_rows = execute_query(db.table("tenants").select("name,timezone,vertical_type,enabled_modules").eq("id", str(tenant_id)).limit(1), operation="whatsapp_availability_tenant")
+        tenant_rows = execute_query(db.table("tenants").select(f"name,timezone,vertical_type,enabled_modules,{_PRICE_SELECT}").eq("id", str(tenant_id)).limit(1), operation="whatsapp_availability_tenant")
         if not tenant_rows:
             return {"available": False}
         tenant = tenant_rows[0]
@@ -396,16 +433,17 @@ class WhatsAppAgent:
             logger.warning("whatsapp_availability_failed error_type=%s detail=%s", type(exc).__name__, str(exc))
             return {"available": False, "reason": "Data inválida"}
         wants_pickup = args.get("requires_pickup") is True and tenant.get("enabled_modules", {}).get("pickup_delivery") is True
+        leg = normalize_leg(args.get("pickup_leg")) if wants_pickup else LEG_BOTH
         if wants_pickup:
             from app.services.pickup_capacity import filter_slots_with_driver
-            slots = filter_slots_with_driver(db, tenant_id, slots)
+            slots = filter_slots_with_driver(db, tenant_id, slots, leg)
             if not slots:
                 return {"available": False, "reason": "Sem motorista livre para leva e traz nesta data. O cliente pode trazer e buscar o pet ou escolher outro dia"}
         # Times are shown in the establishment's local time (one entry per start time, even with several professionals).
         zone = _tenant_zoneinfo(tenant.get("timezone"))
         starts = sorted({datetime.fromisoformat(slot["starts_at"]).astimezone(zone) for slot in slots})
         times = [{"hora": f"{moment:%H:%M}", "starts_at": moment.isoformat()} for moment in starts]
-        return {"available": bool(times), "date": str(args["date"]), "day": _WEEKDAYS[starts[0].weekday()] if starts else None, "horarios_livres": times[:60], "price": str(quote.price), "duration_minutes": quote.duration_minutes, "requires_pickup": wants_pickup, "instruction": "Informe os horários no formato HH:MM exatamente como em 'hora'; ao propor, envie o 'starts_at' correspondente."}
+        return {"available": bool(times), "date": str(args["date"]), "day": _WEEKDAYS[starts[0].weekday()] if starts else None, "horarios_livres": times[:60], "price": str(quote.price), "duration_minutes": quote.duration_minutes, "requires_pickup": wants_pickup, "pickup_leg": leg if wants_pickup else None, "preco_leva_e_traz": _money(pickup_price_cents(tenant, leg)) if wants_pickup else None, "instruction": "Informe os horários no formato HH:MM exatamente como em 'hora'; ao propor, envie o 'starts_at' correspondente."}
 
     @staticmethod
     def _business_hours_text(db: Any, tenant_id: UUID) -> dict[str, str]:
@@ -480,7 +518,8 @@ class WhatsAppAgent:
         customer_id = conversation.get("customer_id")
         if not customer_id:
             return {"available": False, "reason": "Cliente não identificado"}
-        tenants = execute_query(db.table("tenants").select("timezone,enabled_modules").eq("id", str(tenant_id)).eq("is_active", True).limit(1), operation="whatsapp_pickup_tenant")
+        tenants = execute_query(db.table("tenants").select(f"timezone,enabled_modules,{_PRICE_SELECT}").eq("id", str(tenant_id)).eq("is_active", True).limit(1), operation="whatsapp_pickup_tenant")
+        leg = normalize_leg(args.get("pickup_leg"))
         if not tenants or tenants[0].get("enabled_modules", {}).get("pickup_delivery") is not True:
             return {"available": False, "reason": "Leva e traz indisponível neste estabelecimento"}
         address = args.get("pickup_address")
@@ -507,12 +546,17 @@ class WhatsAppAgent:
             return {"available": False, "reason": "Há mais de um agendamento. Pergunte qual (data e pet) e chame de novo com a data", "candidates": [{"starts_at": row["starts_at"], "pet_id": row.get("pet_id")} for row in rows[:5]]}
         target = rows[0]
         start, end = datetime.fromisoformat(target["starts_at"].replace("Z", "+00:00")), datetime.fromisoformat(target["ends_at"].replace("Z", "+00:00"))
-        if not has_free_driver(count_drivers(db, tenant_id), load_busy_stops(db, tenant_id, start), start, end):
+        if not has_free_driver(count_drivers(db, tenant_id), load_busy_stops(db, tenant_id, start), start, end, leg):
             return {"available": False, "reason": "Sem motorista livre para leva e traz neste horário. O cliente pode trazer e buscar o pet"}
-        pending = {"kind": "ADD_PICKUP", "appointment_id": target["id"], "customer_id": str(customer_id), "pickup_address": address.strip()}
+        pending = {"kind": "ADD_PICKUP", "appointment_id": target["id"], "customer_id": str(customer_id), "pickup_address": address.strip(), "pickup_leg": leg}
         expires = datetime.now(timezone.utc) + timedelta(minutes=15)
         execute_query(db.table("conversations").update({"pending_appointment": pending, "pending_appointment_expires_at": expires.isoformat()}).eq("tenant_id", str(tenant_id)).eq("id", conversation["id"]), operation="save_whatsapp_pickup_proposal")
-        return {"available": True, "appointment_starts_at": target["starts_at"], "busca_as": (start - timedelta(minutes=20)).isoformat(), "entrega_as": (end + timedelta(minutes=20)).isoformat(), "pickup_address": address.strip(), "expires_in_minutes": 15}
+        result: dict[str, Any] = {"available": True, "appointment_starts_at": target["starts_at"], "pickup_leg": leg, "preco_leva_e_traz": _money(pickup_price_cents(tenants[0], leg)), "pickup_address": address.strip(), "expires_in_minutes": 15}
+        if leg in ("BOTH", "PICKUP_ONLY"):
+            result["busca_as"] = (start - timedelta(minutes=20)).isoformat()
+        if leg in ("BOTH", "DELIVERY_ONLY"):
+            result["entrega_as"] = (end + timedelta(minutes=20)).isoformat()
+        return result
 
     def _add_appointment_note(self, tenant_id: UUID, conversation: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
         """Append a team note to the customer's next appointment (tenant- and customer-scoped)."""
@@ -548,7 +592,7 @@ class WhatsAppAgent:
         from app.security.auth import TenantContext
         from app.services.scheduling import available_slots
         db = self._db()
-        tenant_rows = execute_query(db.table("tenants").select("name,timezone,vertical_type,enabled_modules").eq("id", str(tenant_id)).eq("is_active", True).limit(1), operation="whatsapp_booking_tenant")
+        tenant_rows = execute_query(db.table("tenants").select(f"name,timezone,vertical_type,enabled_modules,{_PRICE_SELECT}").eq("id", str(tenant_id)).eq("is_active", True).limit(1), operation="whatsapp_booking_tenant")
         if not tenant_rows:
             return {"available": False}
         tenant = tenant_rows[0]
@@ -575,6 +619,7 @@ class WhatsAppAgent:
                 return {"available": False, "reason": "Pet não encontrado entre os pets deste cliente"}
             pet_id = matched["id"]
         pickup = args.get("requires_pickup") is True
+        leg = normalize_leg(args.get("pickup_leg")) if pickup else LEG_BOTH
         address = args.get("pickup_address")
         if pickup and (tenant.get("enabled_modules", {}).get("pickup_delivery") is not True or not isinstance(address, str) or len(address.strip()) < 5):
             return {"available": False, "reason": "Leva e traz indisponível ou endereço incompleto"}
@@ -602,7 +647,7 @@ class WhatsAppAgent:
         if pickup:
             from app.services.pickup_capacity import count_drivers, has_free_driver, load_busy_stops
             slot_start, slot_end = datetime.fromisoformat(selected["starts_at"]), datetime.fromisoformat(selected["ends_at"])
-            if not has_free_driver(count_drivers(db, tenant_id), load_busy_stops(db, tenant_id, slot_start), slot_start, slot_end):
+            if not has_free_driver(count_drivers(db, tenant_id), load_busy_stops(db, tenant_id, slot_start), slot_start, slot_end, leg):
                 return {"available": False, "reason": "Sem motorista livre para leva e traz neste horário. Ofereça outro horário ou que o cliente traga e busque o pet"}
         pending = {
             "customer_id": conversation["customer_id"],
@@ -612,12 +657,14 @@ class WhatsAppAgent:
             "starts_at": selected["starts_at"],
             "ends_at": selected["ends_at"],
             "requires_pickup": pickup,
+            "pickup_leg": leg if pickup else None,
             "pickup_address": address.strip() if pickup else None,
             "notes": clean_note(args.get("notes")),
         }
+        pricing = _pickup_pricing(tenant, leg if pickup else None, quote.price)
         expires = datetime.now(timezone.utc) + timedelta(minutes=15)
         execute_query(db.table("conversations").update({"pet_id": pet_id, "pending_appointment": pending, "pending_appointment_expires_at": expires.isoformat()}).eq("tenant_id", str(tenant_id)).eq("id", conversation["id"]), operation="save_whatsapp_booking_proposal")
-        return {"available": True, "service": service["name"], "price": str(quote.price), "duration_minutes": quote.duration_minutes, "notes_for_ai": quote.notes_for_ai, "starts_at": selected["starts_at"], "quando": _local_text(start_utc, _tenant_zoneinfo(tenant.get("timezone"))), "expires_in_minutes": 15, "requires_pickup": pickup, "observacoes": pending["notes"]}
+        return {"available": True, "service": service["name"], "price": str(quote.price), "duration_minutes": quote.duration_minutes, "notes_for_ai": quote.notes_for_ai, "starts_at": selected["starts_at"], "quando": _local_text(start_utc, _tenant_zoneinfo(tenant.get("timezone"))), "expires_in_minutes": 15, "requires_pickup": pickup, "pickup_leg": pending["pickup_leg"], **pricing, "observacoes": pending["notes"]}
 
 
 def _remember_address(db: Any, tenant_id: UUID, customer_id: Any, address: Any) -> None:
@@ -630,23 +677,41 @@ def _remember_address(db: Any, tenant_id: UUID, customer_id: Any, address: Any) 
         logger.warning("whatsapp_remember_address_failed error_type=%s", type(exc).__name__)
 
 
+def _pickup_confirmation_text(leg: str) -> str:
+    if leg == "PICKUP_ONLY":
+        return " Busca incluída: buscamos o pet 20 minutos antes do horário e você retira no estabelecimento depois do serviço."
+    if leg == "DELIVERY_ONLY":
+        return " Entrega incluída: você traz o pet no horário e nós entregamos depois do serviço."
+    return " Leva e traz incluído: a busca será 20 minutos antes do horário."
+
+
+def _pickup_added_text(leg: str) -> str:
+    if leg == "PICKUP_ONLY":
+        return "Busca incluída no seu agendamento. Já está reservada; você retira o pet no estabelecimento depois do serviço."
+    if leg == "DELIVERY_ONLY":
+        return "Entrega incluída no seu agendamento. Já está reservada; você traz o pet no horário."
+    return "Leva e traz incluído no seu agendamento. A busca e a entrega já estão reservadas."
+
+
 def _confirmation_text(db: Any, tenant_id: UUID, pending: dict[str, Any]) -> str:
     """Final confirmation with service, pet and the exact local date/time; never fails the booking if a lookup does."""
     base = "Agendamento confirmado. O horário já está reservado."
     try:
-        tenant = execute_query(db.table("tenants").select("timezone").eq("id", str(tenant_id)).limit(1), operation="whatsapp_confirmation_tenant")
+        tenant = execute_query(db.table("tenants").select("timezone,vertical_type").eq("id", str(tenant_id)).limit(1), operation="whatsapp_confirmation_tenant")
         service = execute_query(db.table("services").select("name").eq("tenant_id", str(tenant_id)).eq("id", pending["service_id"]).limit(1), operation="whatsapp_confirmation_service")
         pet = execute_query(db.table("pets").select("name").eq("tenant_id", str(tenant_id)).eq("id", pending["pet_id"]).limit(1), operation="whatsapp_confirmation_pet") if pending.get("pet_id") else []
         when = _local_text(datetime.fromisoformat(str(pending["starts_at"]).replace("Z", "+00:00")), _tenant_zoneinfo(tenant[0].get("timezone") if tenant else None))
         parts = [service[0]["name"] if service else "Atendimento"]
         if pet:
             parts.append(f"para {pet[0]['name']}")
-        who = execute_query(db.table("professionals").select("display_name").eq("tenant_id", str(tenant_id)).eq("id", pending["professional_id"]).limit(1), operation="whatsapp_confirmation_professional") if pending.get("professional_id") else []
+        # Pet shops never name the attendant to the customer; other verticals (barbershop) do, since people pick a barber.
+        shows_professional = bool(tenant) and tenant[0].get("vertical_type") != "PETSHOP"
+        who = execute_query(db.table("professionals").select("display_name").eq("tenant_id", str(tenant_id)).eq("id", pending["professional_id"]).limit(1), operation="whatsapp_confirmation_professional") if shows_professional and pending.get("professional_id") else []
         if who:
             parts.append(f"com {who[0]['display_name']}")
         text = f"Agendamento confirmado: {' '.join(parts)}, {when}."
         if pending.get("requires_pickup"):
-            text += " Leva e traz incluído: a busca será 20 minutos antes do horário."
+            text += _pickup_confirmation_text(normalize_leg(pending.get("pickup_leg")))
         if pending.get("notes"):
             text += f" Anotei para a equipe: {pending['notes']}"
         return text
@@ -674,13 +739,14 @@ async def process_customer_message(*, tenant_id: UUID, conversation: dict[str, A
                         "p_customer_id": pending["customer_id"],
                         "p_pickup_address": pending["pickup_address"],
                         "p_pickup_notes": None,
+                        "p_leg": normalize_leg(pending.get("pickup_leg")),
                     }), operation="whatsapp_add_pickup")
                     if not added:
                         raise RuntimeError("Add pickup RPC returned no row")
                     execute_query(db.table("conversations").update(clear).eq("tenant_id", str(tenant_id)).eq("id", conversation["id"]), operation="clear_whatsapp_pickup_proposal")
                     _remember_address(db, tenant_id, pending.get("customer_id"), pending.get("pickup_address"))
                     execute_query(db.table("audit_logs").insert({"tenant_id": str(tenant_id), "actor_type": "SYSTEM", "action": "pickup.add", "resource_type": "appointment", "resource_id": pending["appointment_id"], "metadata": {"source": "WHATSAPP_AI"}}), operation="audit_whatsapp_pickup")
-                    return "Leva e traz incluído no seu agendamento. A busca e a entrega já estão reservadas.", False
+                    return _pickup_added_text(normalize_leg(pending.get("pickup_leg"))), False
                 except Exception as exc:
                     logger.warning("whatsapp_pickup_confirmation_failed error_type=%s detail=%s", type(exc).__name__, str(exc))
                     execute_query(db.table("conversations").update(clear).eq("tenant_id", str(tenant_id)).eq("id", conversation["id"]), operation="clear_failed_whatsapp_pickup_proposal")
@@ -689,7 +755,7 @@ async def process_customer_message(*, tenant_id: UUID, conversation: dict[str, A
                 if _existing_appointment(db, tenant_id, pending.get("customer_id"), pending["service_id"], pending.get("pet_id"), pending["starts_at"]) is not None:
                     execute_query(db.table("conversations").update({"pending_appointment": None, "pending_appointment_expires_at": None}).eq("tenant_id", str(tenant_id)).eq("id", conversation["id"]), operation="clear_duplicate_booking_proposal")
                     return "Esse agendamento já está confirmado para esse horário.", False
-                rows = execute_query(db.rpc("create_appointment_if_available", {
+                booking_args: dict[str, Any] = {
                     "p_tenant_id": str(tenant_id),
                     "p_customer_id": pending["customer_id"],
                     "p_pet_id": pending.get("pet_id"),
@@ -702,7 +768,12 @@ async def process_customer_message(*, tenant_id: UUID, conversation: dict[str, A
                     "p_pickup_address": pending.get("pickup_address"),
                     "p_pickup_notes": None,
                     "p_source": "WHATSAPP_AI",
-                }), operation="whatsapp_confirm_appointment")
+                }
+                rpc_name = "create_appointment_if_available"
+                if pending.get("requires_pickup"):
+                    rpc_name = "create_appointment_with_pickup_leg"
+                    booking_args["p_pickup_leg"] = normalize_leg(pending.get("pickup_leg"))
+                rows = execute_query(db.rpc(rpc_name, booking_args), operation="whatsapp_confirm_appointment")
                 if not rows:
                     raise RuntimeError("Appointment RPC returned no row")
                 created = rows[0]
