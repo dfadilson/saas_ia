@@ -122,17 +122,28 @@ def attendant_professionals(client: Client, tenant_id: UUID, professional_id: UU
     return rows
 
 
-def available_slots(client: Client, context: TenantContext, day_text: str, service_id: UUID, professional_id: UUID | None, user_id: UUID, duration_minutes: int | None = None, roster_client: Client | None = None, exclude_appointment_id: str | None = None) -> list[dict[str, Any]]:
+def _cached(cache: dict[str, Any] | None, key: str, loader: Any) -> Any:
+    """Run `loader` once per key when a cache is given, so planning several pets reads the day only once."""
+    if cache is None:
+        return loader()
+    if key not in cache:
+        cache[key] = loader()
+    return cache[key]
+
+
+def available_slots(client: Client, context: TenantContext, day_text: str, service_id: UUID, professional_id: UUID | None, user_id: UUID, duration_minutes: int | None = None, roster_client: Client | None = None, exclude_appointment_id: str | None = None, extra_busy: list[tuple[str | None, str, str]] | None = None, cache: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Free slots of one day. `extra_busy` adds tentative bookings (professional id or None, start ISO, end ISO) that are
+    not in the database yet; `cache` (a dict owned by the caller, one day and one tenant) reuses the day's reads."""
     try:
         day = date_type.fromisoformat(day_text)
-        tenant = client.table("tenants").select("timezone,max_concurrent_appointments,appointment_buffer_minutes,last_booking_lead_minutes").eq("id", str(context.tenant_id)).limit(1).execute().data[0]
+        tenant = _cached(cache, "tenant", lambda: client.table("tenants").select("timezone,max_concurrent_appointments,appointment_buffer_minutes,last_booking_lead_minutes").eq("id", str(context.tenant_id)).limit(1).execute().data[0])
         timezone = ZoneInfo(tenant["timezone"])
     except (ValueError, KeyError, IndexError, TypeError):
         raise HTTPException(status_code=422, detail="Invalid tenant timezone or date") from None
-    services = _rows(client.table("services").select("duration_minutes").eq("tenant_id", str(context.tenant_id)).eq("id", str(service_id)).eq("is_active", True).limit(1))
+    services = _cached(cache, f"service:{service_id}", lambda: _rows(client.table("services").select("duration_minutes").eq("tenant_id", str(context.tenant_id)).eq("id", str(service_id)).eq("is_active", True).limit(1)))
     if not services:
         raise HTTPException(status_code=404, detail="Service unavailable")
-    hours = _rows(client.table("tenant_business_hours").select("opens_at,closes_at,is_closed").eq("tenant_id", str(context.tenant_id)).eq("weekday", postgres_weekday(day)).limit(1))
+    hours = _cached(cache, "hours", lambda: _rows(client.table("tenant_business_hours").select("opens_at,closes_at,is_closed").eq("tenant_id", str(context.tenant_id)).eq("weekday", postgres_weekday(day)).limit(1)))
     if not hours or hours[0]["is_closed"]:
         return []
     try:
@@ -141,7 +152,7 @@ def available_slots(client: Client, context: TenantContext, day_text: str, servi
         buffer_minutes = 10
     # Stable order (oldest first) so the first free attendant is the one who receives the next client.
     # The roster (team members) is read with the service client when given; staff JWTs may not see every membership.
-    professionals = attendant_professionals(roster_client or client, context.tenant_id, professional_id)
+    professionals = _cached(cache, f"roster:{professional_id}", lambda: attendant_professionals(roster_client or client, context.tenant_id, professional_id))
     if context.role == "PROFESSIONAL":
         linked = _rows(client.table("professionals").select("id").eq("tenant_id", str(context.tenant_id)).eq("user_id", str(user_id)).eq("is_active", True))
         own_ids = {row["id"] for row in linked}
@@ -156,7 +167,12 @@ def available_slots(client: Client, context: TenantContext, day_text: str, servi
         lead_minutes = 0
     # The last appointment of the day must start at least `lead_minutes` before closing (besides ending by closing).
     latest_start = end_text - timedelta(minutes=lead_minutes)
-    appointments = _rows(client.table("appointments").select("id,professional_id,starts_at,ends_at,status").eq("tenant_id", str(context.tenant_id)).lt("starts_at", end_text.astimezone(ZoneInfo("UTC")).isoformat()).gt("ends_at", start_text.astimezone(ZoneInfo("UTC")).isoformat()))
+    def _load_appointments() -> list[dict[str, Any]]:
+        return _rows(client.table("appointments").select("id,professional_id,starts_at,ends_at,status").eq("tenant_id", str(context.tenant_id)).lt("starts_at", end_text.astimezone(ZoneInfo("UTC")).isoformat()).gt("ends_at", start_text.astimezone(ZoneInfo("UTC")).isoformat()))
+    appointments = list(_cached(cache, "appointments", _load_appointments))
+    for index, (busy_professional, busy_start, busy_end) in enumerate(extra_busy or []):
+        # Tentative bookings of the same request (several pets) block their attendant like real ones, buffer included.
+        appointments.append({"id": f"tentative-{index}", "professional_id": busy_professional, "starts_at": busy_start, "ends_at": busy_end, "status": "CONFIRMED"})
     if exclude_appointment_id:
         # Rescheduling: the appointment being moved must not block its own new time.
         appointments = [row for row in appointments if str(row.get("id")) != str(exclude_appointment_id)]

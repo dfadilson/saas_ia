@@ -1,0 +1,55 @@
+"""Planning of several pets booked together (same service, same day).
+
+Each pet keeps its own appointment (its own duration and price by breed and size). The planner only decides
+the times: pets go at the same time when another attendant is free, otherwise one after the other, with the
+tenant's interval between clients already applied by `available_slots` (tentative bookings count as busy).
+Database constraints stay authoritative; this module only picks times that should pass them.
+"""
+from datetime import datetime
+from typing import Any, Callable
+
+MAX_PETS_PER_BOOKING = 4
+MAX_OPTIONS = 8
+
+Slot = dict[str, Any]
+Tentative = tuple[str | None, str, str]
+# slots_for(duration_minutes, tentative) -> free slots with tentative bookings counted as busy.
+SlotsFor = Callable[[int, list[Tentative]], list[Slot]]
+# accepts(slot, already_placed) -> False rejects a slot for this pet (e.g. no driver for its pickup).
+Accepts = Callable[[Slot, list[Slot]], bool]
+
+
+def _parse(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def plan_group(durations: list[int], start: datetime, slots_for: SlotsFor, accepts: Accepts | None = None) -> list[Slot] | None:
+    """Place every pet in order. The first pet starts exactly at `start`; each next pet takes the earliest free slot at or
+    after `start` that does not collide with the pets already placed (another attendant at the same time if one is free).
+    Returns one slot per pet, in the same order as `durations`, or None when someone cannot be placed."""
+    placed: list[Slot] = []
+    for index, duration in enumerate(durations):
+        tentative: list[Tentative] = [(slot["professional_id"], slot["starts_at"], slot["ends_at"]) for slot in placed]
+        candidates = [slot for slot in slots_for(duration, tentative) if _parse(slot["starts_at"]) >= start]
+        if index == 0:
+            candidates = [slot for slot in candidates if _parse(slot["starts_at"]) == start]
+        if accepts is not None:
+            candidates = [slot for slot in candidates if accepts(slot, placed)]
+        if not candidates:
+            return None
+        # min keeps the first of equal starts: attendants come oldest first, so the first free one is used.
+        placed.append(min(candidates, key=lambda slot: _parse(slot["starts_at"])))
+    return placed
+
+
+def plan_options(durations: list[int], slots_for: SlotsFor, accepts: Accepts | None = None, limit: int = MAX_OPTIONS) -> list[list[Slot]]:
+    """Up to `limit` complete plans, one per distinct start of the first pet, earliest first."""
+    first_starts = sorted({_parse(slot["starts_at"]) for slot in slots_for(durations[0], [])})
+    options: list[list[Slot]] = []
+    for start in first_starts:
+        plan = plan_group(durations, start, slots_for, accepts)
+        if plan is not None:
+            options.append(plan)
+        if len(options) >= limit:
+            break
+    return options
