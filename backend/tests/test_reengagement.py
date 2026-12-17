@@ -77,6 +77,8 @@ async def test_send_is_tenant_scoped_stores_message_and_audits(http: AsyncClient
     ]
     fake.rows["whatsapp_channels"] = [{"id": "ch1", "tenant_id": str(TENANT_A), "instance_name": "inst", "is_active": True}]
     fake.rows["conversations"] = [{"id": "cv1", "tenant_id": str(TENANT_A), "channel_id": "ch1", "remote_phone_e164": "+5511999990001"}]
+    # Bloco U: win-back only reaches customers who already wrote to the shop.
+    fake.rows["messages"] = [{"id": "m1", "tenant_id": str(TENANT_A), "conversation_id": "cv1", "direction": "INBOUND"}]
     monkeypatch.setattr("app.api.v1.endpoints.reengagement.EvolutionAPIAdapter", Adapter)
     monkeypatch.setattr("app.api.v1.endpoints.reengagement.get_service_supabase_client", lambda: fake)
     monkeypatch.setattr("app.api.v1.endpoints.reengagement.record_audit_log", record)
@@ -89,3 +91,52 @@ async def test_send_is_tenant_scoped_stores_message_and_audits(http: AsyncClient
     assert sent == [("+5511999990001", "Olá! Vamos agendar?")]
     assert fake.inserted[-1][0] == "messages" and fake.inserted[-1][1]["conversation_id"] == "cv1"
     assert audit[0]["action"] == "whatsapp.reengagement_send"
+
+
+def _cold_setup(monkeypatch: pytest.MonkeyPatch, *, conversations: list[dict[str, object]], messages: list[dict[str, object]]) -> tuple[FakeSupabase, list[str]]:
+    sent: list[str] = []
+
+    class Adapter:
+        async def send_text(self, instance: str, phone: str, text: str) -> None:
+            sent.append(text)
+
+    async def record(**_: object) -> None:
+        return None
+
+    customer = "c1000000-0000-4000-8000-000000000001"
+    fake = FakeSupabase(role="RECEPTIONIST")
+    fake.rows["customers"] = [{"id": customer, "tenant_id": str(TENANT_A), "phone_e164": "+5511999990001"}]
+    fake.rows["whatsapp_channels"] = [{"id": "ch1", "tenant_id": str(TENANT_A), "instance_name": "inst", "is_active": True}]
+    fake.rows["conversations"] = conversations
+    fake.rows["messages"] = messages
+    monkeypatch.setattr("app.api.v1.endpoints.reengagement.EvolutionAPIAdapter", Adapter)
+    monkeypatch.setattr("app.api.v1.endpoints.reengagement.get_service_supabase_client", lambda: fake)
+    monkeypatch.setattr("app.api.v1.endpoints.reengagement.record_audit_log", record)
+    override_auth(fake, user=make_user(aal="aal1"))
+    return fake, sent
+
+
+@pytest.mark.asyncio
+async def test_cold_contact_is_refused_without_creating_a_conversation(http: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake, sent = _cold_setup(monkeypatch, conversations=[], messages=[])
+    response = await http.post(f"/api/v1/tenants/{TENANT_A}/reengagement/send", json={"customer_id": "c1000000-0000-4000-8000-000000000001", "text": "oi"})
+    assert response.status_code == 409 and "não conversou" in response.json()["detail"]
+    assert not sent and not fake.inserted
+
+
+@pytest.mark.asyncio
+async def test_conversation_without_any_customer_message_is_still_cold(http: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    conversation = {"id": "cv1", "tenant_id": str(TENANT_A), "channel_id": "ch1", "remote_phone_e164": "+5511999990001"}
+    only_ours = [{"id": "m1", "tenant_id": str(TENANT_A), "conversation_id": "cv1", "direction": "OUTBOUND"}]
+    _fake, sent = _cold_setup(monkeypatch, conversations=[conversation], messages=only_ours)
+    response = await http.post(f"/api/v1/tenants/{TENANT_A}/reengagement/send", json={"customer_id": "c1000000-0000-4000-8000-000000000001", "text": "oi"})
+    assert response.status_code == 409 and not sent
+
+
+@pytest.mark.asyncio
+async def test_inbound_message_of_another_tenant_does_not_open_the_door(http: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    conversation = {"id": "cv1", "tenant_id": str(TENANT_A), "channel_id": "ch1", "remote_phone_e164": "+5511999990001"}
+    foreign = [{"id": "m1", "tenant_id": str(uuid4()), "conversation_id": "cv1", "direction": "INBOUND"}]
+    _fake, sent = _cold_setup(monkeypatch, conversations=[conversation], messages=foreign)
+    response = await http.post(f"/api/v1/tenants/{TENANT_A}/reengagement/send", json={"customer_id": "c1000000-0000-4000-8000-000000000001", "text": "oi"})
+    assert response.status_code == 409 and not sent

@@ -14,6 +14,7 @@ from app.core.audit import record_audit_log
 from app.core.database import execute_query
 from app.core.supabase import get_service_supabase_client
 from app.integrations.whatsapp.evolution import EvolutionAPIAdapter
+from app.services import whatsapp_guard as guard
 from app.security.auth import AuthenticatedUser, TenantContext, get_authenticated_supabase, get_current_user, require_roles
 
 logger = logging.getLogger(__name__)
@@ -21,6 +22,7 @@ router = APIRouter(prefix="/tenants/{tenant_id}/reengagement", tags=["reengageme
 _ROLES = {"TENANT_ADMIN", "MANAGER", "RECEPTIONIST"}
 _ACTIVE = {"PENDING_CONFIRMATION", "CONFIRMED", "IN_PROGRESS"}
 _SENT_ACTION = "whatsapp.reengagement_send"
+_COLD_CONTACT = "Este cliente ainda não conversou com a loja pelo WhatsApp. Para proteger o número contra bloqueio, entre em contato por ligação ou outro canal."
 
 
 class ReengagementSend(StrictModel):
@@ -124,11 +126,25 @@ async def send_reengagement(
     channel = channels[0]
     service = get_service_supabase_client()
     conversations = execute_query(service.table("conversations").select("id,tenant_id").eq("tenant_id", tid).eq("channel_id", channel["id"]).eq("remote_phone_e164", phone).limit(1), operation="reengagement_conversation")
+    # Bloco U: only customers who already wrote to the shop. Cold contact is the strongest ban signal.
     if not conversations:
-        conversations = execute_query(service.table("conversations").insert({"tenant_id": tid, "channel_id": channel["id"], "customer_id": str(payload.customer_id), "remote_phone_e164": phone}).select("id,tenant_id"), operation="reengagement_create_conversation")
+        raise HTTPException(409, _COLD_CONTACT)
     conversation = conversations[0]
+    prior = execute_query(service.table("messages").select("id").eq("tenant_id", tid).eq("conversation_id", conversation["id"]).eq("direction", "INBOUND").limit(1), operation="reengagement_prior_contact")
+    if not prior:
+        raise HTTPException(409, _COLD_CONTACT)
+    if guard.guard_enabled():
+        try:
+            await guard.reengagement_gate(service, tid, await guard.load_limits(service, tid), action=_SENT_ACTION)
+        except guard.GuardBlocked as exc:
+            raise HTTPException(429, exc.message) from None
     try:
-        await EvolutionAPIAdapter().send_text(channel["instance_name"], phone, text)
+        await guard.guarded_send(
+            service if guard.guard_enabled() else None, EvolutionAPIAdapter(),
+            tenant_id=tid, channel_id=channel["id"], instance_name=channel["instance_name"], phone=phone, text=text, kind="SYSTEM", conversation_id=conversation["id"],
+        )
+    except guard.GuardBlocked as exc:
+        raise HTTPException(409, exc.message) from None
     except Exception as exc:
         logger.warning("reengagement_send_failed error_type=%s", type(exc).__name__)
         raise HTTPException(503, "Não foi possível enviar a mensagem: o WhatsApp está indisponível no momento. Tente novamente em instantes.") from None

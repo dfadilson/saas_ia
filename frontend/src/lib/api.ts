@@ -132,7 +132,12 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 const tenantPath = (tenantId: string, resource: string) => `/tenants/${encodeURIComponent(tenantId)}/${resource}`;
 
-export type WhatsAppChannelStatus = { configured: boolean; status: "DISCONNECTED" | "CONNECTING" | "CONNECTED"; is_active: boolean; updated_at: string | null; provider_reachable: boolean };
+export type WhatsAppChannelStatus = { configured: boolean; status: "DISCONNECTED" | "CONNECTING" | "CONNECTED"; is_active: boolean; updated_at: string | null; provider_reachable: boolean; send_paused?: boolean; send_paused_reason?: string | null; last_disconnect_at?: string | null; last_disconnect_reason?: string | null };
+// Bloco U: proteção do número de WhatsApp (painel da plataforma).
+export type GuardLimitName = "min_gap_ms" | "max_gap_ms" | "typing_ms_per_char" | "max_typing_ms" | "per_minute" | "per_hour" | "per_day" | "new_number_days" | "new_number_percent" | "batch_wait_ms" | "ai_replies_per_hour" | "ai_replies_per_day" | "reengagement_per_day" | "reengagement_min_gap_s" | "breaker_failures";
+export type GuardLimits = Record<GuardLimitName, number>;
+export type GuardTenant = { tenant_id: string; name: string | null; overrides: Partial<GuardLimits>; sent_24h: number; channel: { connection_status: string | null; is_active: boolean; send_paused: boolean; send_paused_reason: string | null; send_paused_at: string | null; last_disconnect_at: string | null; last_disconnect_reason: string | null; consecutive_send_failures: number; connected_since: string | null } | null };
+export type GuardOverview = { defaults: GuardLimits; ranges: Record<GuardLimitName, { min: number; max: number; default: number }>; tenants: GuardTenant[] };
 export type WhatsAppConnectResult = WhatsAppChannelStatus & { qr_code: string | null; pairing_code: string | null };
 
 export const api = {
@@ -151,6 +156,10 @@ export const api = {
   platformMonitoring: () => request<PlatformMonitoring>("/platform/monitoring"),
   platformSiteVisits: () => request<SiteVisitsSummary>("/platform/site-visits"),
   platformAiUsage: () => request<AiUsageSummary>("/platform/ai-usage"),
+  platformGuard: () => request<GuardOverview>("/platform/whatsapp-guard"),
+  updatePlatformGuardDefaults: (payload: Partial<GuardLimits>) => request<{ status: string }>("/platform/whatsapp-guard/defaults", { method: "PUT", body: JSON.stringify(payload) }),
+  updatePlatformGuardTenant: (tenantId: string, payload: Partial<GuardLimits>) => request<{ status: string }>(`/platform/whatsapp-guard/tenants/${encodeURIComponent(tenantId)}`, { method: "PUT", body: JSON.stringify(payload) }),
+  resumePlatformGuardTenant: (tenantId: string) => request<{ status: string }>(`/platform/whatsapp-guard/tenants/${encodeURIComponent(tenantId)}/resume`, { method: "POST" }),
   // Anonymous page-view beacon (no auth, no personal data). Failures are ignored on purpose.
   recordSiteVisit: (payload: { site: "zuxoia" | "cliente"; utm_source?: string; utm_campaign?: string; referrer_host?: string; is_new_visitor: boolean }) => fetch(`${apiPrefix}/public/visits`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), keepalive: true }).then(() => undefined, () => undefined),
   members: (tenantId: string) => request<TenantMember[]>(tenantPath(tenantId, "members")),

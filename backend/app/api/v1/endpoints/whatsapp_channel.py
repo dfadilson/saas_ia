@@ -28,7 +28,7 @@ from app.security.auth import AuthenticatedUser, get_current_user
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/tenants/{tenant_id}/whatsapp/channel", tags=["whatsapp-channel"])
 
-_COLUMNS = "id,tenant_id,instance_name,is_active,connection_status,connection_updated_at"
+_COLUMNS = "id,tenant_id,instance_name,is_active,connection_status,connection_updated_at,send_paused,send_paused_reason,last_disconnect_at,last_disconnect_reason"
 _QR_PREFIX = "data:image/png;base64,"
 _QR_RE = re.compile(r"^[A-Za-z0-9+/=]{20,200000}$")
 
@@ -51,13 +51,18 @@ def _is_platform_managed(channel: dict[str, Any]) -> bool:
 
 def _public(channel: dict[str, Any] | None, *, provider_reachable: bool = True) -> dict[str, Any]:
     if channel is None:
-        return {"configured": False, "status": "DISCONNECTED", "is_active": False, "updated_at": None, "provider_reachable": provider_reachable}
+        return {"configured": False, "status": "DISCONNECTED", "is_active": False, "updated_at": None, "provider_reachable": provider_reachable, "send_paused": False, "send_paused_reason": None, "last_disconnect_at": None, "last_disconnect_reason": None}
     return {
         "configured": True,
         "status": channel["connection_status"],
         "is_active": bool(channel["is_active"]),
         "updated_at": channel.get("connection_updated_at"),
         "provider_reachable": provider_reachable,
+        # Bloco U: lets the portal warn the team when sending is paused (the tenant never edits these).
+        "send_paused": bool(channel.get("send_paused")),
+        "send_paused_reason": channel.get("send_paused_reason"),
+        "last_disconnect_at": channel.get("last_disconnect_at"),
+        "last_disconnect_reason": channel.get("last_disconnect_reason"),
     }
 
 
@@ -92,7 +97,10 @@ async def _update_channel(admin: Client, channel: dict[str, Any], values: dict[s
 async def _sync_status(admin: Client, channel: dict[str, Any], status: str) -> dict[str, Any]:
     if channel["connection_status"] == status:
         return channel
-    return await _update_channel(admin, channel, {"connection_status": status, "connection_updated_at": _now()}, operation="sync_whatsapp_status")
+    values: dict[str, Any] = {"connection_status": status, "connection_updated_at": _now()}
+    if status == "CONNECTED":
+        values["connected_since"] = _now()  # restarts the new-number ramp-up of the guard (Bloco U)
+    return await _update_channel(admin, channel, values, operation="sync_whatsapp_status")
 
 
 async def _provision(admin: Client, adapter: EvolutionAPIAdapter, tenant_id: UUID, channel: dict[str, Any] | None, webhook_url: str) -> dict[str, Any]:

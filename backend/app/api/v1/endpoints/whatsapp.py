@@ -20,6 +20,7 @@ from app.integrations.whatsapp.base import InboundWhatsAppMessage
 from app.integrations.whatsapp.evolution import CONNECTION_STATE_TO_STATUS, EvolutionAPIAdapter
 from app.integrations.whatsapp.media import media_to_text
 from app.services.ai_usage import record_ai_usage
+from app.services import whatsapp_guard as guard
 from app.security.auth import AuthenticatedUser, TenantContext, get_authenticated_supabase, get_current_user, require_roles
 
 logger = logging.getLogger(__name__)
@@ -29,7 +30,7 @@ MAX_WEBHOOK_BYTES = 1_000_000
 
 
 def _channel(client: Any, instance: str) -> list[dict[str, Any]]:
-    return execute_query(client.table("whatsapp_channels").select("id,tenant_id,instance_name,webhook_secret_hash,is_active").eq("instance_name", instance).eq("provider", "EVOLUTION_API").eq("is_active", True).limit(1), operation="resolve_whatsapp_channel")
+    return execute_query(client.table("whatsapp_channels").select("id,tenant_id,instance_name,webhook_secret_hash,is_active,connection_status,send_paused,send_paused_reason").eq("instance_name", instance).eq("provider", "EVOLUTION_API").eq("is_active", True).limit(1), operation="resolve_whatsapp_channel")
 
 
 def _media_content(message: InboundWhatsAppMessage, described: str | None) -> tuple[str, str | None]:
@@ -59,8 +60,53 @@ async def _insert_message(client: Any, data: dict[str, Any]) -> bool:
         raise
 
 
+_GUARD_KIND = {"AI_AGENT": "AI", "HUMAN_AGENT": "HUMAN"}
+
+
+def _status_reason(data: Any) -> int | None:
+    """Disconnect code Evolution/Baileys reports on a `close` state (401 = logged out, 403 = forbidden)."""
+    if not isinstance(data, dict):
+        return None
+    for key in ("statusReason", "reason"):
+        try:
+            if data.get(key) is not None:
+                return int(data[key])
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def connection_update_fields(channel: dict[str, Any], status: str, data: Any, now_iso: str) -> dict[str, Any]:
+    """Columns to write for a connection.update event: status, last disconnect reason and the send pause (Bloco U)."""
+    fields: dict[str, Any] = {"connection_status": status, "connection_updated_at": now_iso}
+    if status == "DISCONNECTED":
+        code = _status_reason(data)
+        fields["last_disconnect_at"] = now_iso
+        fields["last_disconnect_reason"] = (str(code) if code is not None else "close")[:60]
+        if code in guard.PAUSING_DISCONNECT_CODES:
+            fields.update({"send_paused": True, "send_paused_at": now_iso, "send_paused_reason": f"disconnect_{code}"})
+    elif status == "CONNECTED" and channel.get("connection_status") != "CONNECTED":
+        fields["connected_since"] = now_iso  # restarts the new-number ramp-up
+        if channel.get("send_paused_reason") == "disconnect_401":
+            # The session was logged out and the number paired again: back to normal. Other pauses need the platform owner.
+            fields.update({"send_paused": False, "send_paused_at": None, "send_paused_reason": None, "consecutive_send_failures": 0})
+    return fields
+
+
+async def _guard_handoff(service: Any, channel: dict[str, Any], conversation: dict[str, Any], reason: str) -> None:
+    """The guard refused the reply: the team takes the conversation (tenant-filtered) and the event is audited."""
+    tenant_id = channel["tenant_id"]
+    await asyncio.to_thread(execute_query, service.table("conversations").update({"mode": "HUMAN_HANDOFF", "pending_appointment": None, "pending_appointment_expires_at": None}).eq("tenant_id", tenant_id).eq("id", conversation["id"]), operation="whatsapp_guard_handoff")
+    await asyncio.to_thread(execute_query, service.table("audit_logs").insert({"tenant_id": tenant_id, "actor_type": "SYSTEM", "action": "whatsapp.guard_blocked", "resource_type": "conversation", "resource_id": conversation["id"], "metadata": {"reason": reason}}), operation="audit_whatsapp_guard_blocked")
+
+
 async def _send_and_store(client: Any, adapter: EvolutionAPIAdapter, channel: dict[str, Any], conversation: dict[str, Any], text: str, sender: str) -> None:
-    await adapter.send_text(channel["instance_name"], conversation["remote_phone_e164"], text)
+    # The guard reads platform settings and writes the circuit breaker with the service role, whichever client called us.
+    await guard.guarded_send(
+        get_service_supabase_client() if guard.guard_enabled() else None, adapter,
+        tenant_id=channel["tenant_id"], channel_id=channel["id"], instance_name=channel["instance_name"],
+        phone=conversation["remote_phone_e164"], text=text, kind=_GUARD_KIND.get(sender, "SYSTEM"), conversation_id=conversation["id"],
+    )
     await asyncio.to_thread(execute_query, client.table("messages").insert({
         "tenant_id": channel["tenant_id"], "conversation_id": conversation["id"],
         "direction": "OUTBOUND", "sender_type": sender, "content": text,
@@ -170,7 +216,10 @@ async def evolution_webhook(request: Request, provider: str = "evolution", x_web
         status = CONNECTION_STATE_TO_STATUS.get(state) if isinstance(state, str) else None
         if status:
             # tenant_id and id come from the authenticated channel row, never from the payload.
-            await asyncio.to_thread(execute_query, service.table("whatsapp_channels").update({"connection_status": status, "connection_updated_at": datetime.now(UTC).isoformat()}).eq("tenant_id", channel["tenant_id"]).eq("id", channel["id"]), operation="whatsapp_connection_update")
+            fields = connection_update_fields(channel, status, data, datetime.now(UTC).isoformat())
+            await asyncio.to_thread(execute_query, service.table("whatsapp_channels").update(fields).eq("tenant_id", channel["tenant_id"]).eq("id", channel["id"]), operation="whatsapp_connection_update")
+            if fields.get("send_paused") is True:
+                logger.error("whatsapp_send_paused tenant_id=%s reason=%s", channel["tenant_id"], fields.get("send_paused_reason"))
         return {"accepted": True, "processed": 0}
     messages = adapter.parse_webhook(payload, headers)
     processed = 0
@@ -210,6 +259,17 @@ async def evolution_webhook(request: Request, provider: str = "evolution", x_web
             conversation = {**conversation, "mode": "AI_ACTIVE", "assigned_user_id": None}
         if conversation["mode"] != "AI_ACTIVE":
             continue
+        guard_on = guard.guard_enabled()
+        if guard_on and await guard.is_paused(service, channel["tenant_id"], channel["id"]):
+            await _guard_handoff(service, channel, conversation, "paused")  # no AI call (and no tokens) for a paused number
+            continue
+        if guard_on and not fixed_reply:
+            limits = await guard.load_limits(service, channel["tenant_id"])
+            # Quick consecutive messages from the same customer get ONE reply; the earlier calls end here.
+            combined = await guard.COALESCER.collect(guard.coalescing_key(channel["tenant_id"], conversation["id"]), content, limits.batch_wait_ms)
+            if combined is None:
+                continue
+            content = combined
         if fixed_reply:
             reply, handoff = fixed_reply, False
         else:
@@ -220,6 +280,9 @@ async def evolution_webhook(request: Request, provider: str = "evolution", x_web
         if reply:
             try:
                 await _send_and_store(service, adapter, channel, conversation, reply, "AI_AGENT")
+            except guard.GuardBlocked as exc:
+                logger.warning("whatsapp_reply_blocked reason=%s", exc.reason)
+                await _guard_handoff(service, channel, conversation, exc.reason)  # also clears the unsent booking proposal
             except Exception as exc:
                 logger.warning("whatsapp_reply_failed error_type=%s", type(exc).__name__)
                 # Do not accept an affirmation for a proposal that failed to reach the customer.
@@ -294,6 +357,8 @@ async def reply_to_conversation(tenant_id: UUID, conversation_id: UUID, payload:
         await _send_and_store(client, adapter, channel[0], conversation[0], text, "HUMAN_AGENT")
     except HTTPException:
         raise
+    except guard.GuardBlocked as exc:
+        raise HTTPException(409, exc.message) from None
     except Exception as exc:
         logger.warning("whatsapp_staff_reply_failed error_type=%s", type(exc).__name__)
         raise HTTPException(503, "Não foi possível enviar a mensagem: o WhatsApp está indisponível no momento. Tente novamente em instantes.") from None

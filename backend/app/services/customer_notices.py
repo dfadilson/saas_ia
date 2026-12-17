@@ -69,12 +69,17 @@ async def _notify(service: Any, tenant_id: UUID, appointment_id: str, event: str
     conversations = await asyncio.to_thread(execute_query, service.table("conversations").select("id,channel_id,remote_phone_e164").eq("tenant_id", tenant).eq("customer_id", appointment["customer_id"]).order("updated_at", desc=True).limit(1), operation="notice_conversation")
     if not conversations:
         return False
-    channels = await asyncio.to_thread(execute_query, service.table("whatsapp_channels").select("instance_name").eq("tenant_id", tenant).eq("id", conversations[0]["channel_id"]).eq("is_active", True).limit(1), operation="notice_channel")
+    channels = await asyncio.to_thread(execute_query, service.table("whatsapp_channels").select("id,instance_name").eq("tenant_id", tenant).eq("id", conversations[0]["channel_id"]).eq("is_active", True).limit(1), operation="notice_channel")
     if not channels:
         return False
     if adapter is None:
         from app.integrations.whatsapp.evolution import EvolutionAPIAdapter
         adapter = EvolutionAPIAdapter()
-    await adapter.send_text(channels[0]["instance_name"], conversations[0]["remote_phone_e164"], text)
+    from app.services.whatsapp_guard import guarded_send
+    # Pacing, caps and the circuit breaker of the tenant's number (Bloco U); a refused notice is simply not sent.
+    await guarded_send(
+        service, adapter, tenant_id=tenant, channel_id=channels[0].get("id"), instance_name=channels[0]["instance_name"],
+        phone=conversations[0]["remote_phone_e164"], text=text, kind="SYSTEM", conversation_id=conversations[0]["id"],
+    )
     await asyncio.to_thread(execute_query, service.table("messages").insert({"tenant_id": tenant, "conversation_id": conversations[0]["id"], "direction": "OUTBOUND", "sender_type": "SYSTEM", "content": text}), operation="notice_store_message")
     return True

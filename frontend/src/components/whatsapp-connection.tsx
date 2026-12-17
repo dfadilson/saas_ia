@@ -115,6 +115,12 @@ export function WhatsAppConnectionPanel() {
         <p role="status" className="mt-4 rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-900">Não foi possível confirmar o estado agora. Exibindo o último status conhecido.</p>
       )}
 
+      {channel?.send_paused && (
+        <p role="alert" className="mt-4 rounded-lg bg-rose-50 p-3 text-xs leading-5 text-rose-800">
+          O envio de mensagens está pausado por segurança{channel.send_paused_reason === "disconnect_401" ? " porque o WhatsApp encerrou a sessão deste número. Reconecte o número com o QR Code" : ". Fale com o suporte da ZuxoIA para liberar"}. Enquanto isso, a IA não responde e as conversas ficam com a equipe.
+        </p>
+      )}
+
       {confirmDisconnect && (
         <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-4">
           <p className="text-sm font-semibold text-rose-800">Desconectar o WhatsApp?</p>

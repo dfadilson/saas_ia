@@ -162,6 +162,16 @@ class EvolutionAPIAdapter(WhatsAppProviderAdapter):
             if owns_client:
                 await client.aclose()
 
+    async def send_presence(self, instance_name: str, phone_e164: str, duration_ms: int) -> None:
+        """Best-effort "typing..." indicator before a reply (Bloco U); the caller ignores failures."""
+        if not phone_e164.startswith("+55") or duration_ms <= 0:
+            return
+        await self._call(
+            "POST",
+            f"/chat/sendPresence/{quote(instance_name, safe='')}",
+            json={"number": phone_e164[1:], "presence": "composing", "delay": int(duration_ms)},
+        )
+
     # --- Instance management (one instance per tenant; always called with the global key) ---
 
     @property
