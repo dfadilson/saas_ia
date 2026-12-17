@@ -316,6 +316,20 @@ def test_migration_defines_the_setting_the_trip_column_and_one_stop_per_trip() -
     assert "app.pickup_trip_group" in sql and "assert_pickup_trip_capacity" in sql
 
 
+def test_permissions_fix_lets_the_ai_call_the_helpers_and_keeps_users_out() -> None:
+    from pathlib import Path
+    sql = (Path(__file__).resolve().parents[2] / "supabase" / "migrations" / "202612160006_fix_shared_trip_permissions.sql").read_text(encoding="utf-8")
+    first = _migration()
+    # The helpers are revoked from everybody in 0005, so every caller needs a grant or must run as definer.
+    assert "REVOKE ALL ON FUNCTION public.refresh_pickup_trip(UUID, UUID) FROM PUBLIC, anon, authenticated;" in first
+    assert "GRANT EXECUTE ON FUNCTION public.refresh_pickup_trip(UUID, UUID) TO service_role;" in sql
+    assert "GRANT EXECUTE ON FUNCTION public.assert_pickup_trip_capacity(UUID, UUID) TO service_role;" in sql
+    assert "TO authenticated" not in sql.replace("FROM authenticated", "").replace("FROM PUBLIC, anon, authenticated", "")
+    for trigger_function in ("sync_pickup_delivery_times", "refresh_trip_after_change"):
+        body = sql.split(f"FUNCTION public.{trigger_function}()", 1)[1].split("$$;", 1)[0]
+        assert "SECURITY DEFINER" in body and "SET search_path = pg_catalog, public" in body
+
+
 def test_migration_keeps_every_query_tenant_scoped() -> None:
     sql = _migration()
     for fragment in ("WHERE pd.tenant_id = p_tenant_id AND pd.trip_group_id = p_trip_group_id", "WHERE tenant_id = p_tenant_id AND trip_group_id = p_trip_group_id", "WHERE tenant_id = NEW.tenant_id AND appointment_id = NEW.id"):
