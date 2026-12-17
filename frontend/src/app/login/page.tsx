@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { LoginForm } from "@/components/login-form";
 import { LoginShowcase } from "@/components/login-showcase";
+import { SiteVisitTracker } from "@/components/site-visit-tracker";
 
 export const metadata: Metadata = { title: "Entrar" };
 
@@ -16,6 +17,7 @@ export default async function LoginPage() {
     redirect(host === "app.iadeveloper.cloud" ? "/platform/tenants" : "/dashboard");
   }
   return <main className="grid min-h-screen bg-white lg:grid-cols-[1fr_1fr]">
+    <SiteVisitTracker />
     <section className="login-showcase-panel relative hidden overflow-hidden p-12 text-white lg:flex lg:flex-col lg:justify-between">
       <div className="absolute -right-20 -top-28 size-[420px] rounded-full border border-white/10" /><div className="absolute -right-2 -top-10 size-[280px] rounded-full border border-white/10" /><div className="absolute -bottom-40 -left-24 size-[460px] rounded-full bg-blue-400/10 blur-3xl" />
       <div className="relative flex items-center gap-3"><span className="grid size-11 place-items-center rounded-2xl bg-[#f8fafc] text-xl font-bold text-[#0d254c]">Z</span><span className="text-lg font-bold">Zuxo<span className="text-blue-300">IA</span></span></div>

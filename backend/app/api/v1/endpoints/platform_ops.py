@@ -1,5 +1,6 @@
 """Platform-owner-only lead and monitoring views."""
 import time
+from datetime import timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends
@@ -10,6 +11,7 @@ from app.core.audit import record_audit_log
 from app.core.config import Settings, get_settings
 from app.core.database import execute_query
 from app.core.supabase import get_service_supabase_client
+from app.services.site_visits import summarize, today_brazil
 from app.security.auth import AuthenticatedUser, get_authenticated_supabase, get_current_user, require_mfa_aal2, require_platform_roles
 
 router = APIRouter(prefix="/platform", tags=["platform-admin"])
@@ -39,6 +41,22 @@ async def update_platform_lead(
         raise HTTPException(status_code=404, detail="Lead not found")
     await record_audit_log(tenant_id=None, actor_user_id=user.sub, action="platform_lead.status_update", resource_type="platform_lead", resource_id=lead_id, metadata={"status": payload.status})
     return result
+
+
+@router.get("/site-visits")
+def platform_site_visits(
+    _roles: list[str] = Depends(require_platform_roles({"PLATFORM_OWNER"})),
+    _mfa: AuthenticatedUser = Depends(require_mfa_aal2()),
+    client: Client = Depends(get_service_supabase_client),
+) -> dict[str, Any]:
+    """Anonymous visit counters of the public sites: today / 7 / 30 days, daily series and top sources."""
+    today = today_brazil()
+    first_day = today - timedelta(days=29)
+    rows = execute_query(
+        client.table("site_visit_daily").select("day,site,source,campaign,visits,uniques").gte("day", first_day.isoformat()).limit(5000),
+        operation="platform_site_visits",
+    )
+    return summarize(rows, today)
 
 
 @router.get("/monitoring")

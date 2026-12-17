@@ -297,6 +297,16 @@ class PublicLeadCreate(StrictModel):
     website: str = Field(default="", max_length=300)
 
 
+class SiteVisitCreate(StrictModel):
+    """Anonymous page-view beacon from the public sites. No personal data is accepted."""
+
+    site: Literal["zuxoia", "cliente"]
+    utm_source: str | None = Field(default=None, max_length=60)
+    utm_campaign: str | None = Field(default=None, max_length=60)
+    referrer_host: str | None = Field(default=None, max_length=253)
+    is_new_visitor: bool = False
+
+
 class TenantMemberUpdate(StrictModel):
     role: Literal["TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "PROFESSIONAL", "DRIVER"] | None = None
     is_active: bool | None = None

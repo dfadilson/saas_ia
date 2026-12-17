@@ -24,6 +24,14 @@ export type TenantMember = {
 };
 export type PlatformTenant = { id: string; name: string; slug: string; vertical_type: "PETSHOP" | "BARBEARIA"; enabled_modules: Record<string, boolean>; is_active: boolean; created_at: string };
 export type PlatformLead = { id: string; contact_name: string; business_name: string; email: string; phone_e164: string; city_state: string; establishment_type: string; employee_count: string; interests: string[]; notes: string | null; status: "NEW" | "CONTACTED" | "QUALIFIED" | "DISMISSED"; created_at: string };
+export type VisitTotals = { visits: number; uniques: number };
+export type SiteVisitSource = { site: "zuxoia" | "cliente"; source: string; campaign: string } & VisitTotals;
+export type SiteVisitsSummary = {
+  today: string;
+  sites: Record<"zuxoia" | "cliente", { today: VisitTotals; last_7_days: VisitTotals; last_30_days: VisitTotals }>;
+  daily: { day: string; zuxoia_visits: number; zuxoia_uniques: number; cliente_visits: number; cliente_uniques: number }[];
+  sources: Record<"today" | "last_7_days" | "last_30_days", SiteVisitSource[]>;
+};
 export type PlatformMonitoring = { api_status: string; database: { connected: boolean; latency_ms: number | null }; active_tenants: number | null; whatsapp_channels: number | null; pending_leads: number | null; app_env?: string };
 
 export type Me = { user_id: string; platform_roles: string[]; tenant_memberships: TenantMembership[] };
@@ -125,6 +133,9 @@ export const api = {
   supportTickets: (tenantId: string) => request<SupportTicket[]>(tenantPath(tenantId, "support-tickets")),
   createSupportTicket: (tenantId: string, payload: { title: string; description: string }) => request<SupportTicket>(tenantPath(tenantId, "support-tickets"), { method: "POST", body: JSON.stringify(payload) }),
   platformMonitoring: () => request<PlatformMonitoring>("/platform/monitoring"),
+  platformSiteVisits: () => request<SiteVisitsSummary>("/platform/site-visits"),
+  // Anonymous page-view beacon (no auth, no personal data). Failures are ignored on purpose.
+  recordSiteVisit: (payload: { site: "zuxoia" | "cliente"; utm_source?: string; utm_campaign?: string; referrer_host?: string; is_new_visitor: boolean }) => fetch(`${apiPrefix}/public/visits`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), keepalive: true }).then(() => undefined, () => undefined),
   members: (tenantId: string) => request<TenantMember[]>(tenantPath(tenantId, "members")),
   createMember: (tenantId: string, payload: { username: string; password: string; display_name: string; role: TenantMember["role"] }) => request<TenantMember>(tenantPath(tenantId, "members"), { method: "POST", body: JSON.stringify(payload) }),
   resetMemberPassword: (tenantId: string, userId: string, password: string) => request<void>(`${tenantPath(tenantId, `members/${encodeURIComponent(userId)}/reset-password`)}`, { method: "POST", body: JSON.stringify({ password }) }),
