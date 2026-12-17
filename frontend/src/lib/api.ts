@@ -32,7 +32,16 @@ export type SiteVisitsSummary = {
   daily: { day: string; zuxoia_visits: number; zuxoia_uniques: number; cliente_visits: number; cliente_uniques: number }[];
   sources: Record<"today" | "last_7_days" | "last_30_days", SiteVisitSource[]>;
 };
-export type PlatformMonitoring = { api_status: string; database: { connected: boolean; latency_ms: number | null }; active_tenants: number | null; whatsapp_channels: number | null; pending_leads: number | null; app_env?: string };
+export type AiUsageCounts = { calls: number; input_tokens: number; output_tokens: number; total_tokens: number; errors: number; cost_brl: number };
+export type AiUsageSummary = {
+  today: string;
+  pricing: { input_usd_per_million: number; output_usd_per_million: number; usd_brl_rate: number };
+  totals: Record<"today" | "last_7_days" | "last_30_days", AiUsageCounts>;
+  daily: { day: string; calls: number; total_tokens: number; errors: number; cost_brl: number }[];
+  tenants: ({ tenant_id: string; name: string; calls_by_kind: Record<"chat" | "audio" | "image", number> } & AiUsageCounts)[];
+  last_error: { at: string; code: string | null } | null;
+};
+export type PlatformMonitoring = { api_status: string; database: { connected: boolean; latency_ms: number | null }; active_tenants: number | null; whatsapp_channels: number | null; pending_leads: number | null; ai_errors_today?: number | null; app_env?: string };
 
 export type Me = { user_id: string; platform_roles: string[]; tenant_memberships: TenantMembership[] };
 export type Service = { id: string; tenant_id: string; name: string; description: string | null; duration_minutes: number; price_cents: number; is_active: boolean; variants?: ServiceVariant[] };
@@ -134,6 +143,7 @@ export const api = {
   createSupportTicket: (tenantId: string, payload: { title: string; description: string }) => request<SupportTicket>(tenantPath(tenantId, "support-tickets"), { method: "POST", body: JSON.stringify(payload) }),
   platformMonitoring: () => request<PlatformMonitoring>("/platform/monitoring"),
   platformSiteVisits: () => request<SiteVisitsSummary>("/platform/site-visits"),
+  platformAiUsage: () => request<AiUsageSummary>("/platform/ai-usage"),
   // Anonymous page-view beacon (no auth, no personal data). Failures are ignored on purpose.
   recordSiteVisit: (payload: { site: "zuxoia" | "cliente"; utm_source?: string; utm_campaign?: string; referrer_host?: string; is_new_visitor: boolean }) => fetch(`${apiPrefix}/public/visits`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), keepalive: true }).then(() => undefined, () => undefined),
   members: (tenantId: string) => request<TenantMember[]>(tenantPath(tenantId, "members")),

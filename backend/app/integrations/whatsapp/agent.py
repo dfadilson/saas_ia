@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.core.config import get_settings
 from app.core.database import execute_query
+from app.services.ai_usage import UsageTally, error_code_of, record_ai_usage
 from app.services.breed_match import match_breed
 from app.services.pet_names import normalize_species, pick_pet
 
@@ -155,6 +156,21 @@ class WhatsAppAgent:
         return get_service_supabase_client()
 
     async def respond(self, *, tenant_id: UUID, conversation: dict[str, Any], history: list[dict[str, Any]]) -> tuple[str, bool]:
+        # Tokens of every model call made for this message are counted per tenant, even when a later call fails.
+        tally = UsageTally()
+        try:
+            return await self._respond(tenant_id=tenant_id, conversation=conversation, history=history, tally=tally)
+        finally:
+            if tally.calls:
+                await asyncio.to_thread(self._record_usage, tenant_id, tally)
+
+    def _record_usage(self, tenant_id: UUID, tally: UsageTally) -> None:
+        try:
+            record_ai_usage(self._db(), tenant_id, "chat", calls=tally.calls, input_tokens=tally.input_tokens, output_tokens=tally.output_tokens)
+        except Exception as exc:  # noqa: BLE001 - accounting must never break the conversation
+            logger.warning("ai_usage_record_failed error_type=%s", type(exc).__name__)
+
+    async def _respond(self, *, tenant_id: UUID, conversation: dict[str, Any], history: list[dict[str, Any]], tally: UsageTally) -> tuple[str, bool]:
         from google.genai import types
 
         client = self._gemini()
@@ -204,6 +220,7 @@ class WhatsAppAgent:
         appointment_proposed = False
         for _ in range(5):
             response = await asyncio.to_thread(client.models.generate_content, model=get_settings().GEMINI_MODEL, contents=contents, config=config)
+            tally.add(response)
             calls = getattr(response, "function_calls", None) or []
             if not calls:
                 text = (getattr(response, "text", None) or "Não consegui responder agora. Pode reformular sua mensagem?").strip()
@@ -703,6 +720,7 @@ async def process_customer_message(*, tenant_id: UUID, conversation: dict[str, A
         return response, handoff
     except Exception as exc:
         logger.warning("whatsapp_agent_failed error_type=%s detail=%s", type(exc).__name__, str(exc))
+        record_ai_usage(db, tenant_id, "chat", errors=1, error_code=error_code_of(exc))  # lets the admin panel show "IA com erro"
         # A technical failure alone must not switch the AI off: apologise and hand off only on a second consecutive failure.
         previous_reply = next((row for row in history if row.get("direction") == "OUTBOUND"), None)
         if previous_reply is not None and previous_reply.get("content") == TECHNICAL_FALLBACK:

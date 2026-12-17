@@ -19,6 +19,7 @@ from app.integrations.whatsapp.agent import process_customer_message
 from app.integrations.whatsapp.base import InboundWhatsAppMessage
 from app.integrations.whatsapp.evolution import CONNECTION_STATE_TO_STATUS, EvolutionAPIAdapter
 from app.integrations.whatsapp.media import media_to_text
+from app.services.ai_usage import record_ai_usage
 from app.security.auth import AuthenticatedUser, TenantContext, get_authenticated_supabase, get_current_user, require_roles
 
 logger = logging.getLogger(__name__)
@@ -196,7 +197,10 @@ async def evolution_webhook(request: Request, provider: str = "evolution", x_web
         content, fixed_reply = message.text_content, None
         if message.media_type:
             # The instance comes from the authenticated channel row, never from the payload.
-            described = await media_to_text(adapter, channel["instance_name"], message)
+            def usage_sink(kind: str, input_tokens: int, output_tokens: int, error_code: str | None, tenant: str = channel["tenant_id"]) -> None:
+                record_ai_usage(service, tenant, "audio" if kind == "audio" else "image", calls=1 if error_code is None else 0, input_tokens=input_tokens, output_tokens=output_tokens, errors=0 if error_code is None else 1, error_code=error_code)
+
+            described = await media_to_text(adapter, channel["instance_name"], message, usage_sink=usage_sink)
             content, fixed_reply = _media_content(message, described)
         inserted = await _insert_message(service, {"tenant_id": channel["tenant_id"], "conversation_id": conversation["id"], "external_message_id": message.external_message_id, "direction": "INBOUND", "sender_type": "CUSTOMER", "content": content})
         if not inserted:

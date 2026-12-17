@@ -11,6 +11,7 @@ from app.core.audit import record_audit_log
 from app.core.config import Settings, get_settings
 from app.core.database import execute_query
 from app.core.supabase import get_service_supabase_client
+from app.services.ai_usage import errors_today, summarize_usage
 from app.services.site_visits import summarize, today_brazil
 from app.security.auth import AuthenticatedUser, get_authenticated_supabase, get_current_user, require_mfa_aal2, require_platform_roles
 
@@ -59,6 +60,24 @@ def platform_site_visits(
     return summarize(rows, today)
 
 
+@router.get("/ai-usage")
+def platform_ai_usage(
+    _roles: list[str] = Depends(require_platform_roles({"PLATFORM_OWNER"})),
+    _mfa: AuthenticatedUser = Depends(require_mfa_aal2()),
+    client: Client = Depends(get_service_supabase_client),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    """AI (Gemini) consumption per tenant: tokens, estimated cost in BRL and failures. Counters only."""
+    today = today_brazil()
+    first_day = today - timedelta(days=29)
+    rows = execute_query(
+        client.table("ai_usage_daily").select("day,tenant_id,kind,calls,input_tokens,output_tokens,errors,last_error_at,last_error_code").gte("day", first_day.isoformat()).limit(10000),
+        operation="platform_ai_usage",
+    )
+    tenants = execute_query(client.table("tenants").select("id,name").limit(2000), operation="platform_ai_usage_tenants")
+    return summarize_usage(rows, {str(item["id"]): str(item["name"]) for item in tenants}, today, settings)
+
+
 @router.get("/monitoring")
 def platform_monitoring(
     _roles: list[str] = Depends(require_platform_roles({"PLATFORM_OWNER"})),
@@ -77,8 +96,13 @@ def platform_monitoring(
         active_tenants = count("tenants", ("is_active", True))
         channels = count("whatsapp_channels", ("is_active", True))
         pending_leads = count("platform_leads", ("status", "NEW"))
+        try:
+            usage_rows = client.table("ai_usage_daily").select("day,errors").eq("day", today_brazil().isoformat()).limit(2000).execute().data or []
+            ai_errors_today: int | None = errors_today(usage_rows)
+        except Exception:
+            ai_errors_today = None  # table not migrated yet: do not break the monitoring page
         db = {"connected": True, "latency_ms": round((time.perf_counter() - started) * 1000, 2)}
     except Exception:
         db = {"connected": False, "latency_ms": None}
-        active_tenants = channels = pending_leads = None
-    return {"api_status": "ok", "database": db, "active_tenants": active_tenants, "whatsapp_channels": channels, "pending_leads": pending_leads, "app_env": settings.APP_ENV}
+        active_tenants = channels = pending_leads = ai_errors_today = None
+    return {"api_status": "ok", "database": db, "active_tenants": active_tenants, "whatsapp_channels": channels, "pending_leads": pending_leads, "ai_errors_today": ai_errors_today, "app_env": settings.APP_ENV}

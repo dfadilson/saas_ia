@@ -2,7 +2,7 @@ from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlparse
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     CORS_ORIGINS: str = ""
     GEMINI_API_KEY: SecretStr | None = None
     GEMINI_MODEL: str = "gemini-2.5-flash"
+    # Used only to ESTIMATE the AI cost shown in the platform admin (set them to the model's current price list).
+    AI_PRICE_INPUT_USD_PER_MILLION: float = Field(default=0.30, ge=0)
+    AI_PRICE_OUTPUT_USD_PER_MILLION: float = Field(default=2.50, ge=0)
+    AI_USD_BRL_RATE: float = Field(default=6.0, gt=0)
     EVOLUTION_API_BASE_URL: str | None = None
     EVOLUTION_API_GLOBAL_KEY: SecretStr | None = None
     # URL que a Evolution API usa para chamar este backend (rede interna do Easypanel ou URL pública).
