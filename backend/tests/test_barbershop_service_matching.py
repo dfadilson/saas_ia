@@ -1,5 +1,9 @@
 """The agent must understand how customers name barbershop services (synthetic catalog only)."""
-from app.integrations.whatsapp.agent import _SERVICE_NOT_FOUND, match_service
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from app.integrations.whatsapp.agent import _SERVICE_NOT_FOUND, _WEEKDAYS, WhatsAppAgent, match_service
+from test_api_security import TENANT_A, FakeSupabase
 
 BARBER = [
     {"id": "s1", "name": "Corte masculino"},
@@ -41,6 +45,18 @@ def test_unknown_service_returns_the_whole_catalog_and_never_matches_by_chance()
     assert match_service(SIMPLE, "")[0] is None
     assert match_service(SIMPLE, None)[0] is None
     assert match_service([], "corte")[0] is None
+
+
+def test_context_gives_today_and_tomorrow_with_the_right_portuguese_weekday() -> None:
+    fake = FakeSupabase()
+    fake.rows["tenants"] = [{"id": str(TENANT_A), "name": "Barbearia Sintética", "timezone": "America/Sao_Paulo", "vertical_type": "BARBERSHOP", "enabled_modules": {}, "last_booking_lead_minutes": 0, "is_active": True}]
+    context = WhatsAppAgent(service_client_factory=lambda: fake)._load_context(TENANT_A, None)
+    today = datetime.now(ZoneInfo("America/Sao_Paulo"))
+    tomorrow = today + timedelta(days=1)
+    assert context["hoje"].startswith(f"{_WEEKDAYS[today.weekday()]}, {today:%d/%m/%Y}")
+    assert context["amanha"].startswith(f"{_WEEKDAYS[tomorrow.weekday()]}, {tomorrow:%d/%m/%Y}")
+    assert f"YYYY-MM-DD: {tomorrow.date().isoformat()}" in context["amanha"]
+    assert context["current_weekday_local"] == _WEEKDAYS[today.weekday()]  # Portuguese, not "Thursday"
 
 
 def test_not_found_message_tells_the_model_to_offer_options() -> None:

@@ -136,20 +136,26 @@ class EvolutionAPIAdapter(WhatsAppProviderAdapter):
                 return text.strip()
         return None
 
-    async def send_text(self, instance_name: str, phone_e164: str, text: str) -> None:
+    async def send_text(self, instance_name: str, phone_e164: str, text: str, typing_ms: int = 0) -> None:
+        """typing_ms > 0: the provider shows "typing..." for that long before delivering (Bloco U)."""
         base_url = self.settings.EVOLUTION_API_BASE_URL
         api_key = self.settings.EVOLUTION_API_GLOBAL_KEY
         if not base_url or api_key is None:
             raise RuntimeError("Evolution API sending is not configured")
         if not phone_e164.startswith("+55") or not text.strip():
             raise ValueError("A Brazilian E.164 phone and non-empty message are required")
-        client = self._http_client or httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=3.0))
+        typing_ms = max(0, min(int(typing_ms), 15000))
+        body: dict[str, Any] = {"number": phone_e164[1:], "text": text[:10000]}
+        if typing_ms:
+            body["delay"] = typing_ms
+        # The request stays open while the provider "types", so the read timeout grows with it.
+        client = self._http_client or httpx.AsyncClient(timeout=httpx.Timeout(10.0 + typing_ms / 1000, connect=3.0))
         owns_client = self._http_client is None
         try:
             response = await client.post(
                 f"{base_url}/message/sendText/{quote(instance_name, safe='')}",
                 headers={"apikey": api_key.get_secret_value()},
-                json={"number": phone_e164[1:], "text": text[:10000]},
+                json=body,
             )
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
@@ -161,16 +167,6 @@ class EvolutionAPIAdapter(WhatsAppProviderAdapter):
         finally:
             if owns_client:
                 await client.aclose()
-
-    async def send_presence(self, instance_name: str, phone_e164: str, duration_ms: int) -> None:
-        """Best-effort "typing..." indicator before a reply (Bloco U); the caller ignores failures."""
-        if not phone_e164.startswith("+55") or duration_ms <= 0:
-            return
-        await self._call(
-            "POST",
-            f"/chat/sendPresence/{quote(instance_name, safe='')}",
-            json={"number": phone_e164[1:], "presence": "composing", "delay": int(duration_ms)},
-        )
 
     # --- Instance management (one instance per tenant; always called with the global key) ---
 

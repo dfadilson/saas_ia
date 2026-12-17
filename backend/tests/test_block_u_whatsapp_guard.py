@@ -94,16 +94,14 @@ class _Query:
 class FakeAdapter:
     def __init__(self, *, fail: bool = False) -> None:
         self.sent: list[tuple[str, str, str]] = []
-        self.presence: list[tuple[str, str, int]] = []
+        self.typing: list[int] = []
         self.fail = fail
 
-    async def send_text(self, instance: str, phone: str, text: str) -> None:
+    async def send_text(self, instance: str, phone: str, text: str, typing_ms: int = 0) -> None:
         if self.fail:
             raise RuntimeError("provider down")
         self.sent.append((instance, phone, text))
-
-    async def send_presence(self, instance: str, phone: str, duration_ms: int) -> None:
-        self.presence.append((instance, phone, duration_ms))
+        self.typing.append(typing_ms)
 
 
 class Clock:
@@ -211,12 +209,47 @@ async def test_guard_is_off_under_unit_tests_so_the_suite_never_waits(monkeypatc
 @pytest.mark.asyncio
 async def test_replies_get_typing_time_and_a_gap_between_them() -> None:
     db, adapter, clock = _db(), FakeAdapter(), Clock()
-    await _send(db, adapter, clock, text="x" * 100)  # 100 chars * 25 ms = 2.5 s of "typing"
-    assert clock.slept == [2.5]
-    assert adapter.presence == [("inst-a", "+5511999990001", 2500)]
-    await _send(db, adapter, clock, text="Oi")  # second send right away: waits the minimum gap (2 s) and types 0.05 s
-    assert clock.slept[1] == pytest.approx(2.0, abs=0.01)
+    await _send(db, adapter, clock, text="x" * 100)  # 100 chars * 25 ms = 2.5 s of "typing", shown by the provider
+    assert adapter.typing == [2500] and clock.slept == []  # the first message does not wait
+    await _send(db, adapter, clock, text="Oi")  # second send right away: waits the minimum gap (2 s) and types 50 ms
+    assert clock.slept == [pytest.approx(2.0, abs=0.01)] and adapter.typing == [2500, 50]
     assert len(adapter.sent) == 2
+
+
+@pytest.mark.asyncio
+async def test_typing_time_is_capped_and_can_be_switched_off() -> None:
+    db, adapter, clock = _db(), FakeAdapter(), Clock()
+    await _send(db, adapter, clock, text="x" * 2000)
+    assert adapter.typing == [8000]  # max_typing_ms
+    db.rows["whatsapp_guard_settings"] = [{"tenant_id": None, "typing_ms_per_char": 0}]
+    guard.invalidate_limits_cache()
+    await _send(db, adapter, clock, text="Oi")
+    assert adapter.typing[-1] == 0
+
+
+@pytest.mark.asyncio
+async def test_provider_receives_the_typing_delay_in_the_same_send_request() -> None:
+    import httpx
+    from pydantic import SecretStr
+
+    from app.integrations.whatsapp.evolution import EvolutionAPIAdapter
+
+    seen: list[tuple[str, dict[str, object]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        seen.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(201, json={})
+
+    settings = SimpleNamespace(EVOLUTION_API_BASE_URL="http://evolution.test", EVOLUTION_API_GLOBAL_KEY=SecretStr("synthetic"))
+    adapter = EvolutionAPIAdapter(settings, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))  # type: ignore[arg-type]
+    await adapter.send_text("inst-a", "+5511999990001", "Olá", typing_ms=1800)
+    await adapter.send_text("inst-a", "+5511999990001", "Sem digitando")
+    await adapter.send_text("inst-a", "+5511999990001", "Limitado", typing_ms=999999)
+    assert seen[0] == ("/message/sendText/inst-a", {"number": "5511999990001", "text": "Olá", "delay": 1800})
+    assert "delay" not in seen[1][1]
+    assert seen[2][1]["delay"] == 15000
 
 
 @pytest.mark.asyncio
@@ -227,17 +260,6 @@ async def test_gap_between_messages_is_random_not_fixed() -> None:
         await guard.guarded_send(db, adapter, tenant_id=TENANT_A, channel_id=CHANNEL_A, instance_name="inst-r", phone="+5511999990001", text=text, kind="HUMAN", sleep=clock.sleep, clock=clock, rng=lambda *_: next(draws))
     gaps = sorted(wait for wait in clock.slept if wait > 1.0)
     assert len(gaps) == 2 and gaps[0] == pytest.approx(2.0, abs=0.05) and gaps[1] == pytest.approx(5.0, abs=0.05)
-
-
-@pytest.mark.asyncio
-async def test_presence_failure_never_blocks_the_message() -> None:
-    class BadPresence(FakeAdapter):
-        async def send_presence(self, *_a: object) -> None:
-            raise RuntimeError("no presence")
-
-    adapter = BadPresence()
-    await _send(_db(), adapter, Clock())
-    assert len(adapter.sent) == 1
 
 
 # --- Sending: caps, loop, pause ---------------------------------------------------------------------------------------

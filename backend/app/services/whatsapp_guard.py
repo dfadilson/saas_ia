@@ -264,13 +264,6 @@ class _Pacer:
 _PACERS: dict[str, _Pacer] = {}
 
 
-async def _best_effort(awaitable: Awaitable[Any]) -> None:
-    try:
-        await awaitable
-    except Exception as exc:  # noqa: BLE001 - the typing indicator is cosmetic
-        logger.info("whatsapp_presence_failed error_type=%s", type(exc).__name__)
-
-
 async def _record_result(service: Any, tenant_id: UUID | str, channel_id: UUID | str, ok: bool, limits: GuardLimits) -> None:
     try:
         result = await asyncio.to_thread(
@@ -337,21 +330,16 @@ async def guarded_send(
             wait = max(wait, pacer.last_sent + gap - now)
         if wait > 0:
             await sleep(wait)
+        # The provider shows "typing..." for this long and only then delivers the text (sendText `delay`).
         typing_ms = min(limits.max_typing_ms, len(text) * limits.typing_ms_per_char)
-        presence_task: asyncio.Task[None] | None = None
-        if typing_ms > 0:
-            presence = getattr(adapter, "send_presence", None)
-            if presence is not None:
-                presence_task = asyncio.create_task(_best_effort(presence(instance_name, phone, typing_ms)))
-            await sleep(typing_ms / 1000)
         try:
-            await adapter.send_text(instance_name, phone, text)
+            if typing_ms > 0:
+                await adapter.send_text(instance_name, phone, text, typing_ms=typing_ms)
+            else:
+                await adapter.send_text(instance_name, phone, text)
         except Exception:
             await _record_result(service, tenant_id, channel_id, False, limits)
             raise
-        finally:
-            if presence_task is not None:
-                await presence_task
         sent_at = clock()
         pacer.last_sent = sent_at
         pacer.window.append(sent_at)
