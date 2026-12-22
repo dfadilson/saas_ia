@@ -22,10 +22,14 @@ class Settings(BaseSettings):
     SUPABASE_JWT_SECRET: SecretStr | None = None
     CORS_ORIGINS: str = ""
     GEMINI_API_KEY: SecretStr | None = None
-    GEMINI_MODEL: str = "gemini-2.5-flash"
+    # Production pins this in Easypanel. Since 2026-12-01 "gemini-2.5-flash" is silently routed to gemini-3.5-flash-lite, so the default is explicit.
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
+    GEMINI_CHAT_TIMEOUT_SECONDS: float = Field(default=45.0, gt=0, le=120)
     # Used only to ESTIMATE the AI cost shown in the platform admin (set them to the model's current price list).
     AI_PRICE_INPUT_USD_PER_MILLION: float = Field(default=0.30, ge=0)
     AI_PRICE_OUTPUT_USD_PER_MILLION: float = Field(default=2.50, ge=0)
+    # Implicit-cache hits are billed at a fraction of the input price (assumed 10%; confirm on the Google price list).
+    AI_PRICE_CACHED_INPUT_USD_PER_MILLION: float = Field(default=0.03, ge=0)
     AI_USD_BRL_RATE: float = Field(default=6.0, gt=0)
     EVOLUTION_API_BASE_URL: str | None = None
     EVOLUTION_API_GLOBAL_KEY: SecretStr | None = None

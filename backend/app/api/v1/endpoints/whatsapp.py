@@ -245,6 +245,10 @@ async def evolution_webhook(request: Request, provider: str = "evolution", x_web
             conversation = rows[0]
         content, fixed_reply = message.text_content, None
         if message.media_type:
+            # A webhook redelivery must not pay again to transcribe the same audio or photo.
+            already_stored = await asyncio.to_thread(execute_query, service.table("messages").select("id").eq("tenant_id", channel["tenant_id"]).eq("conversation_id", conversation["id"]).eq("external_message_id", message.external_message_id).limit(1), operation="check_whatsapp_duplicate_media")
+            if already_stored:
+                continue
             # The instance comes from the authenticated channel row, never from the payload.
             def usage_sink(kind: str, input_tokens: int, output_tokens: int, error_code: str | None, tenant: str = channel["tenant_id"]) -> None:
                 record_ai_usage(service, tenant, "audio" if kind == "audio" else "image", calls=1 if error_code is None else 0, input_tokens=input_tokens, output_tokens=output_tokens, errors=0 if error_code is None else 1, error_code=error_code)

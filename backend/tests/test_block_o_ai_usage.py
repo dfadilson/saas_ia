@@ -144,7 +144,7 @@ async def test_agent_records_the_tokens_of_every_call_for_its_own_tenant() -> No
     gemini = ScriptedGemini([_tool_call_response(meta(5000, 30)), SimpleNamespace(function_calls=[], candidates=[], text="Olá!", usage_metadata=meta(6000, 40, 10))])
     reply, handoff = await _agent(gemini, db).respond(tenant_id=TENANT_A, conversation={"id": "conversation-a"}, history=[])
     assert (reply, handoff) == ("Olá!", False)
-    assert db.calls == [("record_ai_usage", {"p_tenant_id": str(TENANT_A), "p_kind": "chat", "p_calls": 2, "p_input_tokens": 11000, "p_output_tokens": 80, "p_errors": 0, "p_error_code": None})]
+    assert db.calls == [("record_ai_usage", {"p_tenant_id": str(TENANT_A), "p_kind": "chat", "p_calls": 2, "p_input_tokens": 11000, "p_output_tokens": 80, "p_errors": 0, "p_error_code": None, "p_cached_tokens": 0, "p_thinking_tokens": 10})]
 
 
 @pytest.mark.asyncio
@@ -176,7 +176,7 @@ async def test_failed_ai_call_is_recorded_as_an_error_and_the_customer_still_get
         async def respond(self, **_kwargs):
             raise FakeClientError("Your prepayment credits are depleted")
 
-    reply, handoff = await process_customer_message(tenant_id=TENANT_A, conversation={"id": "conversation-a"}, text="Olá", agent=Failing())
+    reply, handoff = await process_customer_message(tenant_id=TENANT_A, conversation={"id": "conversation-a"}, text="Quero saber o preço do banho", agent=Failing())
     assert (reply, handoff) == (TECHNICAL_FALLBACK, False)
     assert db.calls == [("record_ai_usage", {"p_tenant_id": str(TENANT_A), "p_kind": "chat", "p_calls": 0, "p_input_tokens": 0, "p_output_tokens": 0, "p_errors": 1, "p_error_code": "402"})]
     assert HANDOFF_AFTER_FAILURE  # the second consecutive failure still hands off (unchanged behaviour)

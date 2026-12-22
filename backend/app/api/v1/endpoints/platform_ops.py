@@ -70,10 +70,17 @@ def platform_ai_usage(
     """AI (Gemini) consumption per tenant: tokens, estimated cost in BRL and failures. Counters only."""
     today = today_brazil()
     first_day = today - timedelta(days=29)
-    rows = execute_query(
-        client.table("ai_usage_daily").select("day,tenant_id,kind,calls,input_tokens,output_tokens,errors,last_error_at,last_error_code").gte("day", first_day.isoformat()).limit(10000),
-        operation="platform_ai_usage",
-    )
+    base_columns = "day,tenant_id,kind,calls,input_tokens,output_tokens,errors,last_error_at,last_error_code"
+    try:
+        rows = execute_query(
+            client.table("ai_usage_daily").select(base_columns + ",cached_tokens,thinking_tokens").gte("day", first_day.isoformat()).limit(10000),
+            operation="platform_ai_usage",
+        )
+    except Exception:  # noqa: BLE001 - migration 202612210001 (cache/thinking columns) not applied yet: show the legacy counters
+        rows = execute_query(
+            client.table("ai_usage_daily").select(base_columns).gte("day", first_day.isoformat()).limit(10000),
+            operation="platform_ai_usage",
+        )
     tenants = execute_query(client.table("tenants").select("id,name").limit(2000), operation="platform_ai_usage_tenants")
     return summarize_usage(rows, {str(item["id"]): str(item["name"]) for item in tenants}, today, settings)
 

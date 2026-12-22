@@ -97,11 +97,11 @@ class BrokenAgent(PetShopAIAgent):
 @pytest.mark.asyncio
 async def test_first_technical_failure_keeps_the_ai_active_and_second_hands_off() -> None:
     first = conversation_fake([inbound("Olá")])
-    reply, handoff = await process_customer_message(tenant_id=TENANT_A, conversation={"id": "conversation-a"}, text="Olá", agent=BrokenAgent(service_client_factory=lambda: first))
+    reply, handoff = await process_customer_message(tenant_id=TENANT_A, conversation={"id": "conversation-a"}, text="Quero saber o preço do banho", agent=BrokenAgent(service_client_factory=lambda: first))
     assert (reply, handoff) == (TECHNICAL_FALLBACK, False)
 
     second = conversation_fake([inbound("Olá", minutes_ago=5), {"direction": "OUTBOUND", "content": TECHNICAL_FALLBACK, "created_at": (datetime.now(timezone.utc) - timedelta(minutes=4)).isoformat()}, inbound("Oi de novo", minutes_ago=1)])
-    reply, handoff = await process_customer_message(tenant_id=TENANT_A, conversation={"id": "conversation-a"}, text="Oi de novo", agent=BrokenAgent(service_client_factory=lambda: second))
+    reply, handoff = await process_customer_message(tenant_id=TENANT_A, conversation={"id": "conversation-a"}, text="Quero saber o preço do banho de novo", agent=BrokenAgent(service_client_factory=lambda: second))
     assert (reply, handoff) == (HANDOFF_AFTER_FAILURE, True)
 
 
@@ -109,5 +109,5 @@ async def test_first_technical_failure_keeps_the_ai_active_and_second_hands_off(
 async def test_failure_history_is_tenant_scoped() -> None:
     fake = conversation_fake([inbound("Olá")])
     fake.rows["messages"].append({"tenant_id": TENANT_B, "conversation_id": "conversation-a", "direction": "OUTBOUND", "content": TECHNICAL_FALLBACK, "created_at": datetime.now(timezone.utc).isoformat()})
-    reply, handoff = await process_customer_message(tenant_id=TENANT_A, conversation={"id": "conversation-a"}, text="Olá", agent=BrokenAgent(service_client_factory=lambda: fake))
+    reply, handoff = await process_customer_message(tenant_id=TENANT_A, conversation={"id": "conversation-a"}, text="Quero saber o preço do banho", agent=BrokenAgent(service_client_factory=lambda: fake))
     assert handoff is False  # another tenant's fallback message must not count
