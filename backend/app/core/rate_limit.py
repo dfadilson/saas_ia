@@ -1,8 +1,10 @@
 """In-memory sliding-window rate limits per client IP (one API replica; use a shared store before scaling out).
 
 - `enforce_api_rate_limit`: dependency on the whole /api/v1 router. Reads and writes have separate budgets.
-- `WEBHOOK_FAILURES`: failed webhook authentications per IP. The webhook itself is not rate limited by volume
-  (all tenants' WhatsApp traffic arrives from the same Evolution server), only scanners that guess credentials are blocked.
+- `WEBHOOK_FAILURES`: failed webhook authentications, counted per (IP, instance) and, with a much larger budget, per IP.
+  The webhook itself is not rate limited by volume (all tenants' WhatsApp traffic arrives from the same n8n/Evolution
+  container), only sources that keep guessing credentials are blocked. Counting per instance means one channel with a
+  wrong secret blocks only itself, not every other tenant that shares the container's IP.
 Counters hold IPs and timestamps only, in memory, never request content.
 """
 import math
@@ -92,18 +94,32 @@ def enforce_api_rate_limit(request: Request) -> None:
         raise _too_many(wait)
 
 
-def webhook_blocked(request: Request) -> None:
-    """Raise 429 for an IP that already failed webhook authentication too many times recently."""
+def _webhook_keys(request: Request, instance: str | None) -> list[tuple[str, int]]:
+    settings = get_settings()
+    ip = client_ip(request)
+    keys = [(f"ip:{ip}", settings.WEBHOOK_IP_FAILURES_PER_10_MIN)]
+    if instance is not None:
+        keys.append((f"{ip}|{instance[:80]}", settings.WEBHOOK_AUTH_FAILURES_PER_10_MIN))
+    return keys
+
+
+def webhook_blocked(request: Request, instance: str | None = None) -> None:
+    """Raise 429 for a source that already failed webhook authentication too many times recently.
+
+    Called first without the instance (per-IP budget, before any work), then again once the payload names the instance.
+    """
     if not rate_limiting_enabled():
         return
-    limit = get_settings().WEBHOOK_AUTH_FAILURES_PER_10_MIN
-    if limit <= 0:
+    for key, limit in _webhook_keys(request, instance):
+        if limit <= 0:
+            continue
+        wait = WEBHOOK_FAILURES.blocked_for(key, limit, WEBHOOK_FAILURE_WINDOW_SECONDS)
+        if wait:
+            raise _too_many(wait)
+
+
+def webhook_auth_failed(request: Request, instance: str | None = None) -> None:
+    if not rate_limiting_enabled():
         return
-    wait = WEBHOOK_FAILURES.blocked_for(client_ip(request), limit, WEBHOOK_FAILURE_WINDOW_SECONDS)
-    if wait:
-        raise _too_many(wait)
-
-
-def webhook_auth_failed(request: Request) -> None:
-    if rate_limiting_enabled():
-        WEBHOOK_FAILURES.record(client_ip(request), WEBHOOK_FAILURE_WINDOW_SECONDS)
+    for key, _ in _webhook_keys(request, instance):
+        WEBHOOK_FAILURES.record(key, WEBHOOK_FAILURE_WINDOW_SECONDS)

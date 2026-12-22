@@ -190,12 +190,14 @@ async def evolution_webhook(request: Request, provider: str = "evolution", x_web
         raise HTTPException(400, "Invalid webhook payload") from None
     if not isinstance(payload, dict) or not isinstance(payload.get("instance"), str):
         return {"accepted": True, "processed": 0}
+    instance_name = payload["instance"]
+    webhook_blocked(request, instance_name)  # failures are counted per (IP, instance): one bad channel never blocks the others
     adapter = EvolutionAPIAdapter()
     service = get_service_supabase_client()
-    channels = await asyncio.to_thread(_channel, service, payload["instance"])
+    channels = await asyncio.to_thread(_channel, service, instance_name)
     if not channels:
         # Same answer as a wrong secret, so the response never reveals which instance names exist.
-        webhook_auth_failed(request)
+        webhook_auth_failed(request, instance_name)
         raise HTTPException(401, "Invalid webhook credentials")
     channel = channels[0]
     headers = request.headers
@@ -208,7 +210,7 @@ async def evolution_webhook(request: Request, provider: str = "evolution", x_web
         if hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest(), expected):
             authenticated = True
     if not authenticated:
-        webhook_auth_failed(request)
+        webhook_auth_failed(request, instance_name)
         raise HTTPException(401, "Invalid webhook credentials")
     # Deactivated tenants must not receive or answer messages, even though the channel row still exists.
     active_tenant = await asyncio.to_thread(execute_query, service.table("tenants").select("id").eq("id", channel["tenant_id"]).eq("is_active", True).limit(1), operation="check_whatsapp_tenant_active")

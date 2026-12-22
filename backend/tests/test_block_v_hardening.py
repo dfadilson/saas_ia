@@ -190,3 +190,25 @@ async def test_an_ip_that_keeps_failing_webhook_authentication_is_blocked_but_va
     for _ in range(6):
         ok = await client.post("/api/v1/webhooks/whatsapp/evolution", json={"event": "connection.update", "instance": "synthetic", "data": {}}, headers={**HEADERS, "cf-connecting-ip": "203.0.113.71"})
         assert ok.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_one_misconfigured_channel_blocks_only_itself_not_the_other_tenants_sharing_the_ip(client: AsyncClient, limits_on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every tenant's webhook reaches the API from the same n8n/Evolution container, so the failure budget is per (IP, instance)."""
+    monkeypatch.setattr(whatsapp_endpoint, "get_service_supabase_client", lambda: _whatsapp_fake())
+    same_source = {"cf-connecting-ip": "203.0.113.80"}
+    broken = [(await client.post("/api/v1/webhooks/whatsapp/evolution", json=_payload({"conversation": "oi"}, instance="broken-channel"), headers={**same_source, "x-webhook-secret": "wrong"})).status_code for _ in range(5)]
+    assert broken == [401, 401, 401, 429, 429]
+    # The healthy channel behind the very same IP keeps working with its correct secret.
+    for _ in range(4):
+        ok = await client.post("/api/v1/webhooks/whatsapp/evolution", json={"event": "connection.update", "instance": "synthetic", "data": {}}, headers={**HEADERS, **same_source})
+        assert ok.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_spraying_random_instance_names_is_still_stopped_by_the_per_ip_budget(client: AsyncClient, limits_on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(whatsapp_endpoint, "get_service_supabase_client", lambda: _whatsapp_fake())
+    monkeypatch.setattr(get_settings(), "WEBHOOK_IP_FAILURES_PER_10_MIN", 4)
+    scanner = {"cf-connecting-ip": "203.0.113.90", "x-webhook-secret": "guess"}
+    codes = [(await client.post("/api/v1/webhooks/whatsapp/evolution", json=_payload({"conversation": "oi"}, instance=f"guess-{index}"), headers=scanner)).status_code for index in range(6)]
+    assert codes == [401, 401, 401, 401, 429, 429]

@@ -38,10 +38,11 @@ class Settings(BaseSettings):
     INTERNAL_API_TOKEN: SecretStr | None = None
     # Behind Cloudflare the visitor's address arrives in CF-Connecting-IP (honoured only from our own private proxy chain).
     TRUST_CF_CONNECTING_IP: bool = False
-    # Per client IP, per minute. 0 turns the limit off. Webhook: failed authentications per IP in 10 minutes before 429.
+    # Per client IP, per minute. 0 turns the limit off. Webhook: failed authentications in 10 minutes before 429 (per IP+instance, and a larger per-IP budget).
     RATE_LIMIT_READ_PER_MINUTE: int = Field(default=300, ge=0)
     RATE_LIMIT_WRITE_PER_MINUTE: int = Field(default=120, ge=0)
-    WEBHOOK_AUTH_FAILURES_PER_10_MIN: int = Field(default=20, ge=0)
+    WEBHOOK_AUTH_FAILURES_PER_10_MIN: int = Field(default=20, ge=0)  # per (IP, instance): one misconfigured channel only blocks itself
+    WEBHOOK_IP_FAILURES_PER_10_MIN: int = Field(default=200, ge=0)  # per IP, across instances: stops a scanner spraying random instance names
     LEAD_WEBHOOK_URL: str | None = None
     LEAD_WEBHOOK_SECRET: SecretStr | None = None
     LEAD_RATE_LIMIT_HMAC_KEY: SecretStr | None = None
