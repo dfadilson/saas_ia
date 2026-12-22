@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from supabase import Client
 
 from app.api.v1.schemas import PublicLeadCreate
+from app.core.client_ip import client_ip
 from app.core.config import Settings, get_settings
 from app.core.database import execute_query
 from app.core.supabase import get_service_supabase_client
@@ -38,7 +39,7 @@ async def create_public_lead(
     if payload.website.strip():
         # Honeypot submissions are silently accepted to avoid helping bot tuning.
         return {"status": "received"}
-    ip = request.client.host if request.client else "unknown"
+    ip = client_ip(request, settings)  # the visitor's address behind Cloudflare, not our own proxy's
     key = settings.LEAD_RATE_LIMIT_HMAC_KEY or settings.SUPABASE_SERVICE_ROLE_KEY
     fingerprint = hmac.new(key.get_secret_value().encode(), ip.encode(), hashlib.sha256).hexdigest()
     rate = client.rpc("consume_platform_lead_rate_limit", {"p_ip_fingerprint": fingerprint}).execute()

@@ -12,6 +12,7 @@ from supabase import Client
 
 from app.core.audit import record_audit_log
 from app.core.database import execute_query
+from app.core.rate_limit import webhook_auth_failed, webhook_blocked
 from app.core.supabase import get_service_supabase_client
 from app.services.ai_agent import PetShopAIAgent
 from app.services.ai_resume import should_auto_resume
@@ -171,6 +172,7 @@ async def _maybe_auto_resume(service: Client, tenant_id: str, conversation: dict
 async def evolution_webhook(request: Request, provider: str = "evolution", x_webhook_secret: str | None = Header(default=None), secret: str | None = Query(default=None, max_length=200)) -> dict[str, Any]:
     if provider.casefold() != "evolution":
         raise HTTPException(404, "WhatsApp provider is not supported")
+    webhook_blocked(request)  # an IP that keeps failing authentication is refused before any work is done
     content_length = request.headers.get("content-length")
     if content_length and content_length.isdigit() and int(content_length) > MAX_WEBHOOK_BYTES:
         raise HTTPException(413, "Webhook payload too large")
@@ -192,7 +194,9 @@ async def evolution_webhook(request: Request, provider: str = "evolution", x_web
     service = get_service_supabase_client()
     channels = await asyncio.to_thread(_channel, service, payload["instance"])
     if not channels:
-        raise HTTPException(401, "Unknown WhatsApp channel")
+        # Same answer as a wrong secret, so the response never reveals which instance names exist.
+        webhook_auth_failed(request)
+        raise HTTPException(401, "Invalid webhook credentials")
     channel = channels[0]
     headers = request.headers
     # Channels provisioned by the platform carry their own random secret in the callback URL;
@@ -204,6 +208,7 @@ async def evolution_webhook(request: Request, provider: str = "evolution", x_web
         if hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest(), expected):
             authenticated = True
     if not authenticated:
+        webhook_auth_failed(request)
         raise HTTPException(401, "Invalid webhook credentials")
     # Deactivated tenants must not receive or answer messages, even though the channel row still exists.
     active_tenant = await asyncio.to_thread(execute_query, service.table("tenants").select("id").eq("id", channel["tenant_id"]).eq("is_active", True).limit(1), operation="check_whatsapp_tenant_active")

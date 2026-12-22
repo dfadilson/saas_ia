@@ -1,8 +1,10 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+
+from app.core.rate_limit import enforce_api_rate_limit
 
 from app.api.v1.endpoints import appointments, catalog, conversations, customers, members, me, operations, pickup_knowledge, pets, platform, platform_guard, platform_ops, public_leads, reengagement, services, site_visits, support, webhooks, whatsapp_channel
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(enforce_api_rate_limit)])  # per-IP budget for every /api/v1 route except the WhatsApp webhooks
 router.include_router(me.router, prefix="/api/v1")
 router.include_router(services.router, prefix="/api/v1")
 router.include_router(catalog.router, prefix="/api/v1")

@@ -6,6 +6,10 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 
+# Passwords of staff accounts created or reset by an administrator (the portal generates 20 characters).
+MIN_PASSWORD_LENGTH = 12
+
+
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -278,18 +282,18 @@ class PlatformTenantCreate(StrictModel):
     vertical_type: Literal["PETSHOP", "BARBEARIA"]
     enabled_modules: dict[str, StrictBool]
     owner_username: str = Field(pattern=r"^[a-z0-9._-]{3,40}$")
-    owner_password: str = Field(min_length=8, max_length=72)
+    owner_password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=72)
 
 
 class TenantMemberCreate(StrictModel):
     username: str = Field(pattern=r"^[a-z0-9._-]{3,40}$")
-    password: str = Field(min_length=8, max_length=72)
+    password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=72)
     display_name: str = Field(min_length=1, max_length=160)
     role: Literal["TENANT_ADMIN", "MANAGER", "RECEPTIONIST", "PROFESSIONAL", "DRIVER"]
 
 
 class MemberPasswordReset(StrictModel):
-    password: str = Field(min_length=8, max_length=72)
+    password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=72)
 
 
 class PublicLeadCreate(StrictModel):

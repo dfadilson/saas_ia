@@ -36,6 +36,12 @@ class Settings(BaseSettings):
     # URL que a Evolution API usa para chamar este backend (rede interna do Easypanel ou URL pública).
     EVOLUTION_WEBHOOK_URL: str | None = None
     INTERNAL_API_TOKEN: SecretStr | None = None
+    # Behind Cloudflare the visitor's address arrives in CF-Connecting-IP (honoured only from our own private proxy chain).
+    TRUST_CF_CONNECTING_IP: bool = False
+    # Per client IP, per minute. 0 turns the limit off. Webhook: failed authentications per IP in 10 minutes before 429.
+    RATE_LIMIT_READ_PER_MINUTE: int = Field(default=300, ge=0)
+    RATE_LIMIT_WRITE_PER_MINUTE: int = Field(default=120, ge=0)
+    WEBHOOK_AUTH_FAILURES_PER_10_MIN: int = Field(default=20, ge=0)
     LEAD_WEBHOOK_URL: str | None = None
     LEAD_WEBHOOK_SECRET: SecretStr | None = None
     LEAD_RATE_LIMIT_HMAC_KEY: SecretStr | None = None
@@ -102,6 +108,8 @@ class Settings(BaseSettings):
                 raise ValueError("Wildcard CORS origins are forbidden in production")
             if self.LEAD_WEBHOOK_URL and urlparse(self.LEAD_WEBHOOK_URL).scheme != "https":
                 raise ValueError("LEAD_WEBHOOK_URL must use HTTPS in production")
+            if self.INTERNAL_API_TOKEN is not None and len(self.INTERNAL_API_TOKEN.get_secret_value().strip()) < 32:
+                raise ValueError("INTERNAL_API_TOKEN must have at least 32 characters in production (generate one with: openssl rand -hex 32)")
         return self
 
     @property

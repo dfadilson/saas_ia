@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.core.config import get_settings
 from app.core.database import execute_query
+from app.core.log_safe import safe_error_detail
 from app.services.ai_usage import UsageTally, error_code_of, record_ai_usage
 from app.services.breed_match import match_breed
 from app.services.pet_names import normalize_species, pick_pet
@@ -618,7 +619,7 @@ class WhatsAppAgent:
         try:
             slots = available_slots(db, context, str(args["date"]), UUID(service["id"]), None, UUID(int=0), quote.duration_minutes)
         except Exception as exc:
-            logger.warning("whatsapp_availability_failed error_type=%s detail=%s", type(exc).__name__, str(exc))
+            logger.warning("whatsapp_availability_failed error_type=%s detail=%s", type(exc).__name__, safe_error_detail(exc))
             return {"available": False, "reason": "Data inválida"}
         wants_pickup = args.get("requires_pickup") is True and tenant.get("enabled_modules", {}).get("pickup_delivery") is True
         leg = normalize_leg(args.get("pickup_leg")) if wants_pickup else LEG_BOTH
@@ -824,7 +825,7 @@ class WhatsAppAgent:
                 not_before = datetime(day.year, day.month, day.day, int(after.group(1)), int(after.group(2)), tzinfo=zone_for_filter).astimezone(timezone.utc)
             options = plan_options([entry["quote"].duration_minutes for entry in entries], slots_for, accepts, plan_ok=plan_ok, not_before=not_before)
         except Exception as exc:
-            logger.warning("whatsapp_group_availability_failed error_type=%s detail=%s", type(exc).__name__, str(exc))
+            logger.warning("whatsapp_group_availability_failed error_type=%s detail=%s", type(exc).__name__, safe_error_detail(exc))
             return {"available": False, "reason": "Data inválida"}
         if not options:
             return {"available": False, "reason": "Não há horários para atender todos os pets nesta data. Ofereça outro dia ou atender os pets em pedidos separados" + (" ou sem leva e traz" if wants_pickup else "")}
@@ -875,7 +876,7 @@ class WhatsAppAgent:
             slots_for, accepts, plan_ok = self._group_planner(resolved, local_day.isoformat(), leg, pickup)
             plan = plan_group([entry["quote"].duration_minutes for entry in entries], starts_at.astimezone(timezone.utc), slots_for, accepts, plan_ok)
         except Exception as exc:
-            logger.warning("whatsapp_group_booking_failed error_type=%s detail=%s", type(exc).__name__, str(exc))
+            logger.warning("whatsapp_group_booking_failed error_type=%s detail=%s", type(exc).__name__, safe_error_detail(exc))
             return {"available": False, "reason": "Data inválida"}
         if plan is None:
             return {"available": False, "reason": "Horário indisponível para todos os pets; consulte as opções de novo com check_availability" + (" (ou sem leva e traz)" if pickup else "")}
@@ -1133,7 +1134,7 @@ def _confirm_group(db: Any, tenant_id: UUID, conversation: dict[str, Any], pendi
             _remember_address(db, tenant_id, pending.get("customer_id"), pending.get("pickup_address"))
         return _group_confirmation_text(db, tenant_id, pending), False
     except Exception as exc:
-        logger.warning("whatsapp_group_confirmation_failed error_type=%s detail=%s", type(exc).__name__, str(exc))
+        logger.warning("whatsapp_group_confirmation_failed error_type=%s detail=%s", type(exc).__name__, safe_error_detail(exc))
         return "Não consegui confirmar esses horários porque algum pode ter sido ocupado. Vou encaminhar para a equipe.", True
 
 
@@ -1208,7 +1209,7 @@ async def process_customer_message(*, tenant_id: UUID, conversation: dict[str, A
                     execute_query(db.table("audit_logs").insert({"tenant_id": str(tenant_id), "actor_type": "SYSTEM", "action": "pickup.add", "resource_type": "appointment", "resource_id": pending["appointment_id"], "metadata": {"source": "WHATSAPP_AI"}}), operation="audit_whatsapp_pickup")
                     return _pickup_added_text(normalize_leg(pending.get("pickup_leg"))), False
                 except Exception as exc:
-                    logger.warning("whatsapp_pickup_confirmation_failed error_type=%s detail=%s", type(exc).__name__, str(exc))
+                    logger.warning("whatsapp_pickup_confirmation_failed error_type=%s detail=%s", type(exc).__name__, safe_error_detail(exc))
                     execute_query(db.table("conversations").update(clear).eq("tenant_id", str(tenant_id)).eq("id", conversation["id"]), operation="clear_failed_whatsapp_pickup_proposal")
                     return "Não consegui incluir o leva e traz nesse horário porque não há motorista livre. Seu agendamento continua confirmado; você pode trazer e buscar o pet ou me dizer se prefere tentar outro horário.", False
             if pending.get("kind") == "GROUP":
@@ -1245,7 +1246,7 @@ async def process_customer_message(*, tenant_id: UUID, conversation: dict[str, A
                     _remember_address(db, tenant_id, pending.get("customer_id"), pending.get("pickup_address"))
                 return _confirmation_text(db, tenant_id, pending), False
             except Exception as exc:
-                logger.warning("whatsapp_booking_confirmation_failed error_type=%s detail=%s", type(exc).__name__, str(exc))
+                logger.warning("whatsapp_booking_confirmation_failed error_type=%s detail=%s", type(exc).__name__, safe_error_detail(exc))
                 return "Não consegui confirmar esse horário porque ele pode ter sido ocupado. Vou encaminhar para a equipe.", True
     history = execute_query(db.table("messages").select("direction,content,created_at").eq("tenant_id", str(tenant_id)).eq("conversation_id", conversation["id"]).order("created_at", desc=True).limit(15), operation="whatsapp_message_history")
     # A bare greeting or bare thanks needs no model call (and no tokens); anything else, or an open booking proposal, goes to the model.
@@ -1257,7 +1258,7 @@ async def process_customer_message(*, tenant_id: UUID, conversation: dict[str, A
         response, handoff = await (agent or WhatsAppAgent()).respond(tenant_id=tenant_id, conversation=conversation, history=list(reversed(history)))
         return response, handoff
     except Exception as exc:
-        logger.warning("whatsapp_agent_failed error_type=%s detail=%s", type(exc).__name__, str(exc))
+        logger.warning("whatsapp_agent_failed error_type=%s detail=%s", type(exc).__name__, safe_error_detail(exc))
         record_ai_usage(db, tenant_id, "chat", errors=1, error_code=error_code_of(exc))  # lets the admin panel show "IA com erro"
         # A technical failure alone must not switch the AI off: apologise and hand off only on a second consecutive failure.
         previous_reply = next((row for row in history if row.get("direction") == "OUTBOUND"), None)

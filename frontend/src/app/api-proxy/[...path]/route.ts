@@ -3,7 +3,8 @@ import type { NextRequest } from "next/server";
 export const runtime = "nodejs";
 
 const DEFAULT_INTERNAL_API_URL = "http://saas-core_fastapi:8000";
-const FORWARDED_REQUEST_HEADERS = ["authorization", "content-type", "accept"] as const;
+// cf-connecting-ip: the visitor's address set by Cloudflare. The API trusts it only because this proxy reaches it over the private network.
+const FORWARDED_REQUEST_HEADERS = ["authorization", "content-type", "accept", "cf-connecting-ip"] as const;
 const BODYLESS_METHODS = new Set(["GET", "HEAD"]);
 
 type RouteContext = { params: Promise<{ path: string[] }> };

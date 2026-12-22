@@ -13,6 +13,7 @@ from app.api.v1.endpoints.whatsapp_channel import get_evolution_adapter, instanc
 from app.api.v1.schemas import PlatformTenantCreate, PlatformTenantStatusUpdate
 from app.core.audit import record_audit_log
 from app.core.database import execute_query
+from app.core.log_safe import safe_error_detail
 from app.core.supabase import get_service_supabase_client
 from app.integrations.whatsapp.evolution import EvolutionAPIAdapter, EvolutionError
 from app.security.auth import (
@@ -111,7 +112,7 @@ async def create_platform_tenant(
         raise
     except Exception as exc:
         # Operator diagnostics only: the response below stays generic and the password never reaches the log.
-        logger.warning("platform_tenant_create_failed stage=%s error_type=%s code=%s detail=%s", stage, type(exc).__name__, getattr(exc, "code", None), str(exc).replace(payload.owner_password, "***")[:300])
+        logger.warning("platform_tenant_create_failed stage=%s error_type=%s code=%s detail=%s", stage, type(exc).__name__, getattr(exc, "code", None), safe_error_detail(exc).replace(payload.owner_password, "***"))
         if invited_id is not None:
             try:
                 await asyncio.to_thread(service_client.auth.admin.delete_user, str(invited_id))
